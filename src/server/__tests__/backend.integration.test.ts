@@ -3,7 +3,7 @@ import crypto from 'node:crypto';
 import type { AddressInfo } from 'node:net';
 import test, { after, before, beforeEach } from 'node:test';
 import { dbQuery, ensureDbReady, resetTestDatabase } from '../../db/database.ts';
-import { createApiApp } from '../../../server.ts';
+import { assertProductionConfiguration, createApiApp } from '../../../server.ts';
 import { resetAllRateLimiters } from '../middleware/security.ts';
 import { setAuthEmailTransportForTests } from '../services/emailService.ts';
 import { signPlaybackSession, verifyPlaybackToken } from '../mediaRegistry.ts';
@@ -23,6 +23,37 @@ process.env.PLAYBACK_SIGNING_SECRET = 'test-playback-secret-phase2-32chars';
 let baseUrl = '';
 let closeServer: () => Promise<void>;
 
+
+test('Production configuration accepts valid Resend sender email addresses', () => {
+  const keys = [
+    'NODE_ENV',
+    'SESSION_SIGNING_SECRET',
+    'PLAYBACK_SIGNING_SECRET',
+    'RESEND_API_KEY',
+    'STREAMX_EMAIL_FROM',
+    'STREAMX_SUPER_ADMIN_EMAIL',
+  ] as const;
+  const previous = new Map(keys.map((key) => [key, process.env[key]]));
+  try {
+    process.env.NODE_ENV = 'production';
+    process.env.SESSION_SIGNING_SECRET = 's'.repeat(40);
+    process.env.PLAYBACK_SIGNING_SECRET = 'p'.repeat(40);
+    process.env.RESEND_API_KEY = 're_test_key';
+    process.env.STREAMX_EMAIL_FROM = 'noreply@example.com';
+    process.env.STREAMX_SUPER_ADMIN_EMAIL = 'owner@example.com';
+
+    assert.doesNotThrow(() => assertProductionConfiguration());
+
+    process.env.STREAMX_EMAIL_FROM = 'not-an-email';
+    assert.throws(() => assertProductionConfiguration(), /STREAMX_EMAIL_FROM/);
+  } finally {
+    for (const key of keys) {
+      const value = previous.get(key);
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+});
 
 test('Media source URL validation blocks unsafe origins and requires production host allowlist', () => {
   const previousNodeEnv = process.env.NODE_ENV;
