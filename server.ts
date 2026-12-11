@@ -44,11 +44,17 @@ export function createApiApp(): Express {
 function assertProductionConfiguration(): void {
   if (process.env.NODE_ENV !== 'production') return;
 
-  const requiredSecrets = ['SESSION_SIGNING_SECRET', 'PLAYBACK_SIGNING_SECRET', 'RESEND_API_KEY', 'STREAMX_EMAIL_FROM'];
+  const requiredSecrets = ['SESSION_SIGNING_SECRET', 'PLAYBACK_SIGNING_SECRET'];
   const missing = requiredSecrets.filter((name) => {
     const value = process.env[name]?.trim() || '';
     return value.length < 32;
   });
+
+  if (!process.env.RESEND_API_KEY?.trim()) missing.push('RESEND_API_KEY');
+  const emailFrom = process.env.STREAMX_EMAIL_FROM?.trim() || '';
+  if (!/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(emailFrom)) {
+    missing.push('STREAMX_EMAIL_FROM');
+  }
 
   const ownerEmail = process.env.STREAMX_SUPER_ADMIN_EMAIL?.trim() || '';
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(ownerEmail)) {
