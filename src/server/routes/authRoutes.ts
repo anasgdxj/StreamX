@@ -264,8 +264,14 @@ export function createAuthRouter(): Router {
       if (process.env.NODE_ENV !== 'production') payload.devVerificationToken = rawToken;
       res.json(payload);
     } catch (err) {
-      console.error('Verification email delivery failed');
-      res.status(503).json({ error: 'EMAIL_DELIVERY_UNAVAILABLE' });
+      const message = err instanceof Error ? err.message : '';
+      if (message.startsWith('AUTH_EMAIL_')) {
+        console.error('Verification email delivery failed');
+        res.json({ ok: true });
+        return;
+      }
+      console.error('Verification resend request failed');
+      res.status(500).json({ error: 'VERIFICATION_RESEND_FAILED' });
     }
   });
 
@@ -485,7 +491,13 @@ export function createAuthRouter(): Router {
       }
       res.json(payload);
     } catch (err) {
-      console.error('Forgot password error:', err);
+      const message = err instanceof Error ? err.message : '';
+      if (message.startsWith('AUTH_EMAIL_')) {
+        console.error('Password reset email delivery failed');
+        res.json({ ok: true });
+        return;
+      }
+      console.error('Forgot password request failed');
       res.status(500).json({ error: 'PASSWORD_RESET_REQUEST_FAILED' });
     }
   });
