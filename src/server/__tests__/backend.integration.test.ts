@@ -432,7 +432,28 @@ test('Payments & Webhooks: Idempotency-Key checkout, HMAC webhook verification, 
   const stillNoSub = await api('GET', '/api/v1/subscriptions/current', { token: buyer.token });
   assert.equal((stillNoSub.json.current as Record<string, unknown>).subscriptionStatus, 'none');
 
-  // Valid signed webhook activates subscription
+  // A valid signature is not enough: amount must match the pending local checkout.
+  const mismatchedAmountPayload = JSON.stringify({
+    eventId: 'evt_test_wrong_amount_001',
+    sessionId: chk1.json.sessionId,
+    paymentId: 'pi_test_wrong_amount_001',
+    userId: buyer.userId,
+    planId: 'plan_cinema_quarterly',
+    amountCents: 1,
+  });
+  const mismatchedAmountSig = crypto
+    .createHmac('sha256', testWebhookSecret)
+    .update(mismatchedAmountPayload)
+    .digest('hex');
+  const mismatchedAmountWebhook = await api('POST', '/api/v1/payments/webhook/stripe', {
+    headers: { 'stripe-signature': mismatchedAmountSig },
+    rawBody: mismatchedAmountPayload,
+  });
+  assert.equal(mismatchedAmountWebhook.status, 500);
+  const noSubAfterMismatch = await api('GET', '/api/v1/subscriptions/current', { token: buyer.token });
+  assert.equal((noSubAfterMismatch.json.current as Record<string, unknown>).subscriptionStatus, 'none');
+
+  // Valid signed webhook activates subscription only when it matches the pending checkout.
   const goodWebhook = await api('POST', '/api/v1/payments/webhook/stripe', {
     headers: { 'stripe-signature': validSig },
     rawBody: webhookPayload,
