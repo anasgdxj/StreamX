@@ -352,8 +352,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const signInWithGoogleAccount = useCallback(async () => {
     await signInWithGoogle();
-    await refreshUserState();
-  }, [refreshUserState]);
+  }, []);
 
   const loginWithEmail = useCallback(
     async (email: string, password: string) => {
