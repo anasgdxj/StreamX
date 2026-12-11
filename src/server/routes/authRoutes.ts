@@ -92,6 +92,23 @@ export function createAuthRouter(): Router {
     code: 'AUTH_RATE_LIMIT_EXCEEDED',
   });
 
+  const emailPasswordRoutes = new Set([
+    '/register',
+    '/verify-email',
+    '/resend-verification',
+    '/login',
+    '/forgot-password',
+    '/reset-password',
+  ]);
+  router.use((req, res, next) => {
+    const enabled = process.env.STREAMX_EMAIL_PASSWORD_AUTH_ENABLED?.trim().toLowerCase() !== 'false';
+    if (!enabled && emailPasswordRoutes.has(req.path)) {
+      res.status(404).json({ error: 'EMAIL_PASSWORD_AUTH_DISABLED' });
+      return;
+    }
+    next();
+  });
+
   // POST /api/v1/auth/register
   router.post('/register', authRateLimit, async (req, res) => {
     const parsed = registerSchema.safeParse(req.body);
