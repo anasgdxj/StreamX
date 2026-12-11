@@ -18,7 +18,7 @@ import {
   X,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
-import { apiFetch } from '../lib/apiClient';
+import { apiFetch, apiUrl } from '../lib/apiClient';
 import {
   buildUnifiedMediaDescriptor,
   checkBrowserStreamCapability,
@@ -385,7 +385,33 @@ export function VideoPlayerModal({
 
     if (descriptor.streamType === 'hls') {
       if (Hls.isSupported()) {
-        const hls = new Hls({ enableWorker: true });
+        const playbackAuthorization = `Bearer ${descriptor.playbackToken}`;
+        const apiOrigin = new URL(apiUrl('/api/v1/health'), window.location.href).origin;
+        const isApiGatewayRequest = (rawUrl: string): boolean => {
+          try {
+            return new URL(rawUrl, window.location.href).origin === apiOrigin;
+          } catch {
+            return false;
+          }
+        };
+
+        const hls = new Hls({
+          enableWorker: true,
+          // The gateway must rewrite every playlist resource to its own API origin.
+          // Never forward a bearer credential to an external media/CDN origin.
+          xhrSetup: (xhr, url) => {
+            if (isApiGatewayRequest(url)) {
+              xhr.setRequestHeader('Authorization', playbackAuthorization);
+            }
+          },
+          fetchSetup: (context, initParams) => {
+            const headers = new Headers(initParams.headers);
+            if (isApiGatewayRequest(context.url)) {
+              headers.set('Authorization', playbackAuthorization);
+            }
+            return new Request(context.url, { ...initParams, headers });
+          },
+        });
         hlsRef.current = hls;
         hls.loadSource(descriptor.streamUrl);
         hls.attachMedia(videoEl);
@@ -438,6 +464,14 @@ export function VideoPlayerModal({
           setStreamError('HLS_FATAL_ERROR');
         });
       } else if (videoEl.canPlayType('application/vnd.apple.mpegurl')) {
+        const apiOrigin = new URL(apiUrl('/api/v1/health'), window.location.href).origin;
+        const mediaOrigin = new URL(descriptor.streamUrl, window.location.href).origin;
+        if (mediaOrigin === apiOrigin) {
+          // Native HLS cannot attach our Bearer header to manifest/segment requests.
+          // Keep protected gateway playback closed until a secure cookie transport exists.
+          setStreamError('NATIVE_HLS_AUTH_HEADERS_UNSUPPORTED');
+          return;
+        }
         videoEl.src = descriptor.streamUrl;
         videoEl.addEventListener('loadedmetadata', applyResumePoint, { once: true });
         void videoEl.play().catch(() => {});
@@ -445,6 +479,21 @@ export function VideoPlayerModal({
     } else {
       const player = dashjs.MediaPlayer().create();
       dashRef.current = player;
+      const playbackAuthorization = `Bearer ${descriptor.playbackToken}`;
+      const apiOrigin = new URL(apiUrl('/api/v1/health'), window.location.href).origin;
+      player.addRequestInterceptor((request) => {
+        try {
+          if (new URL(request.url, window.location.href).origin === apiOrigin) {
+            request.headers = {
+              ...(request.headers ?? {}),
+              Authorization: playbackAuthorization,
+            };
+          }
+        } catch {
+          // Invalid request URLs receive no authorization header.
+        }
+        return Promise.resolve(request);
+      });
       player.initialize(videoEl, descriptor.streamUrl, true);
 
       player.on(dashjs.MediaPlayer.events.STREAM_INITIALIZED, () => {
