@@ -27,7 +27,9 @@ declare global {
   }
 }
 
-export const OWNER_SUPER_ADMIN_EMAIL = 'anasgdxj1@gmail.com';
+function getOwnerSuperAdminEmail(): string {
+  return process.env.STREAMX_SUPER_ADMIN_EMAIL?.trim().toLowerCase() || '';
+}
 
 async function loadPermissionsForRole(roleId: string): Promise<Set<string>> {
   const res = await dbQuery<{ code: string }>(
@@ -95,7 +97,8 @@ async function resolveOrSyncFirebasePrincipal(authHeader: string): Promise<Authe
   if (!decoded || !decoded.email) return null;
 
   const normalizedEmail = decoded.email.trim().toLowerCase();
-  const isOwner = normalizedEmail === OWNER_SUPER_ADMIN_EMAIL && decoded.email_verified === true;
+  const ownerEmail = getOwnerSuperAdminEmail();
+  const isOwner = Boolean(ownerEmail) && normalizedEmail === ownerEmail && decoded.email_verified === true;
   const targetRoleId = isOwner ? 'role_super_admin' : 'role_user';
 
   const userRow = await withDbTransaction(async (tx) => {
