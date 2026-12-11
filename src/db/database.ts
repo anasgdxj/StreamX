@@ -29,6 +29,9 @@ function hasExternalPostgresConfig(): boolean {
 }
 
 async function getRawDriver(): Promise<{ kind: 'pg'; pool: Pool } | { kind: 'pglite'; db: PGlite }> {
+  if (process.env.NODE_ENV === 'production' && !hasExternalPostgresConfig()) {
+    throw new Error('PRODUCTION_REQUIRES_EXTERNAL_POSTGRES');
+  }
   if (hasExternalPostgresConfig() && process.env.STREAMX_PG_MEMORY !== '1') {
     if (!pgPool) {
       if (process.env.DATABASE_URL?.trim()) {
