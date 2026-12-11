@@ -262,28 +262,50 @@ export function createSubscriptionAndPaymentRouters() {
     }
 
     const idempotencyHeader = String(req.headers['idempotency-key'] || '').trim();
-    const idempotencyKey =
+    const clientIdempotencyKey =
       idempotencyHeader && /^[a-zA-Z0-9_-]{8,128}$/.test(idempotencyHeader)
         ? idempotencyHeader
-        : `chk_${req.principal!.userId}_${parsed.data.planId}_${crypto.randomUUID()}`;
+        : `request_${crypto.randomUUID()}`;
+    // Scope the provider/database idempotency key to this account so one user
+    // cannot collide with or retrieve another user's checkout session.
+    const idempotencyKey = `sx_${crypto
+      .createHash('sha256')
+      .update(`${req.principal!.userId}:${clientIdempotencyKey}`)
+      .digest('hex')}`;
 
     try {
       const existingPay = await dbQuery<{
         id: string;
+        user_id: string;
+        plan_id: string;
+        currency: 'USD' | 'TRY' | 'EUR';
         status: string;
         provider_payment_id: string | null;
         metadata_json: { checkoutUrl?: string };
       }>(
-        'SELECT id, status, provider_payment_id, metadata_json FROM payments WHERE idempotency_key = $1 LIMIT 1',
+        'SELECT id, user_id, plan_id, currency, status, provider_payment_id, metadata_json FROM payments WHERE idempotency_key = $1 LIMIT 1',
         [idempotencyKey],
       );
-      if (existingPay.rows[0]?.metadata_json?.checkoutUrl) {
-        res.json({
-          paymentId: existingPay.rows[0].id,
-          sessionId: existingPay.rows[0].provider_payment_id,
-          checkoutUrl: existingPay.rows[0].metadata_json.checkoutUrl,
-          idempotentReplay: true,
-        });
+      const previous = existingPay.rows[0];
+      if (previous) {
+        if (
+          previous.user_id !== req.principal!.userId ||
+          previous.plan_id !== parsed.data.planId ||
+          previous.currency !== parsed.data.currency
+        ) {
+          res.status(409).json({ error: 'IDEMPOTENCY_KEY_ALREADY_USED' });
+          return;
+        }
+        if (previous.metadata_json?.checkoutUrl) {
+          res.json({
+            paymentId: previous.id,
+            sessionId: previous.provider_payment_id,
+            checkoutUrl: previous.metadata_json.checkoutUrl,
+            idempotentReplay: true,
+          });
+          return;
+        }
+        res.status(409).json({ error: 'CHECKOUT_REQUEST_ALREADY_PROCESSING' });
         return;
       }
 
