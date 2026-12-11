@@ -471,19 +471,20 @@ test('Subscriptions, Activation Codes, Expired/Cancelled blocking, and Device Li
   assert.ok(String(paidPlay.json.playbackToken).length > 16);
   assert.ok(String(paidPlay.json.streamUrl).includes('.m3u8'));
 
-  // Device limit enforcement (Essential Monthly allows 2 devices; login already registered dev-subviewer@streamx.test)
-  const dev2 = await api('POST', '/api/v1/account/devices/register', {
-    token: viewer.token,
-    body: { deviceId: 'tv-living-room', deviceName: 'Android TV', platform: 'android_tv' },
-  });
-  assert.equal(dev2.status, 200);
-
-  const dev3 = await api('POST', '/api/v1/account/devices/register', {
-    token: viewer.token,
-    body: { deviceId: 'phone-3rd-device', deviceName: 'Extra Phone', platform: 'android' },
-  });
-  assert.equal(dev3.status, 403);
-  assert.equal(dev3.json.error, 'DEVICE_LIMIT_REACHED');
+  // Concurrent device registrations must not exceed the two-device plan limit.
+  const concurrentRegistrations = await Promise.all([
+    api('POST', '/api/v1/account/devices/register', {
+      token: viewer.token,
+      body: { deviceId: 'tv-living-room', deviceName: 'Android TV', platform: 'android_tv' },
+    }),
+    api('POST', '/api/v1/account/devices/register', {
+      token: viewer.token,
+      body: { deviceId: 'phone-3rd-device', deviceName: 'Extra Phone', platform: 'android' },
+    }),
+  ]);
+  assert.deepEqual(concurrentRegistrations.map((result) => result.status).sort(), [200, 403]);
+  const rejectedRegistration = concurrentRegistrations.find((result) => result.status === 403);
+  assert.equal(rejectedRegistration?.json.error, 'DEVICE_LIMIT_REACHED');
 
   // Expired subscription blocks playback
   await dbQuery(`UPDATE subscriptions SET expires_at = NOW() - INTERVAL '1 day' WHERE user_id = $1`, [
