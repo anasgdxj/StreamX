@@ -4,7 +4,7 @@ import type { AddressInfo } from 'node:net';
 import test, { after, before, beforeEach } from 'node:test';
 import { dbQuery, ensureDbReady, resetTestDatabase } from '../../db/database.ts';
 import { assertProductionConfiguration, createApiApp } from '../../../server.ts';
-import { resetAllRateLimiters } from '../middleware/security.ts';
+import { createRateLimiter, resetAllRateLimiters } from '../middleware/security.ts';
 import { setAuthEmailTransportForTests } from '../services/emailService.ts';
 import { signPlaybackSession, verifyPlaybackToken } from '../mediaRegistry.ts';
 import { isAllowedMediaSourceUrl } from '../security/mediaSourceUrl.ts';
@@ -53,6 +53,36 @@ test('Production configuration accepts valid Resend sender email addresses', () 
       else process.env[key] = value;
     }
   }
+});
+
+test('Rate limiter bounds client-key storage with a shared overflow bucket', () => {
+  const limiter = createRateLimiter({ windowMs: 60_000, max: 1, maxKeys: 2 });
+  const run = (ip: string) => {
+    let passed = false;
+    let statusCode = 200;
+    let responseBody: unknown;
+    const response = {
+      setHeader: () => undefined,
+      status(code: number) {
+        statusCode = code;
+        return this;
+      },
+      json(body: unknown) {
+        responseBody = body;
+        return this;
+      },
+    } as unknown as Response;
+    limiter({ ip } as Request, response, () => {
+      passed = true;
+    });
+    return { passed, statusCode, responseBody };
+  };
+
+  assert.equal(run('192.0.2.1').passed, true);
+  assert.equal(run('192.0.2.2').passed, true);
+  assert.equal(run('198.51.100.1').passed, true);
+  assert.equal(run('198.51.100.1').statusCode, 429);
+  assert.equal(run('203.0.113.1').statusCode, 429);
 });
 
 test('Media source URL validation blocks unsafe origins and requires production host allowlist', () => {
