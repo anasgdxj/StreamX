@@ -25,3 +25,14 @@ After publishing, verify:
 3. Every attempted Firestore write is denied.
 
 Do not re-enable legacy collection permissions without an explicit architecture review and tests. Never hard-code an owner email into Firestore rules; administrator identity and grants belong to PostgreSQL RBAC.
+
+
+## Firebase identity linking
+
+Firebase ID-token exchange is accepted only when the token has a non-empty UID, a syntactically valid email, and `email_verified === true`. A verified token may link to an existing PostgreSQL account only when its normalized email matches and the account has no conflicting Firebase UID. Ambiguous matches or identity conflicts are rejected. The selected PostgreSQL user row is locked during the link transaction to prevent concurrent identity races.
+
+A Firebase UID match with a different stored email is rejected and must be resolved through an explicit account email-change/recovery workflow; do not silently merge identities by email.
+
+## Production CORS
+
+Production CORS trusts only the configured `APP_URL` origin and exact entries in `CORS_ORIGINS`. It must not derive trust from request `Host` or `X-Forwarded-Host` headers. Configure every legitimate browser origin explicitly. Non-browser mobile clients that do not send an Origin header continue through normal API authentication and authorization.
