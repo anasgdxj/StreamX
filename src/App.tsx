@@ -1,0 +1,143 @@
+import { useEffect, useState } from 'react';
+import { AccountAndPlansView } from './components/AccountAndPlansView';
+import { AdminConsole } from './components/AdminConsole';
+import { AuthModal } from './components/AuthModal';
+import { CatalogBrowser } from './components/CatalogBrowser';
+import { ErrorBoundary } from './components/ErrorBoundary';
+import { Navbar, type AppSection } from './components/Navbar';
+import { TitleDetailView } from './components/TitleDetailView';
+import { VideoPlayerModal, type PlayableSelection } from './components/VideoPlayerModal';
+import { AppProvider, useApp } from './context/AppContext';
+import type { Title } from './types/streamx';
+
+function StreamXWorkspace() {
+  const { catalog, t } = useApp();
+  const [isAdminRoute, setIsAdminRoute] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    return window.location.pathname === '/admin';
+  });
+
+  const [section, setSection] = useState<AppSection>('home');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [selectedTitleDetail, setSelectedTitleDetail] = useState<Title | null>(null);
+  const [playerSelection, setPlayerSelection] = useState<PlayableSelection | null>(null);
+
+  useEffect(() => {
+    const onPopState = () => {
+      setIsAdminRoute(window.location.pathname === '/admin');
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
+
+  const enterAdmin = () => {
+    window.history.pushState({}, '', '/admin');
+    setIsAdminRoute(true);
+  };
+
+  const exitAdmin = () => {
+    window.history.pushState({}, '', '/');
+    setIsAdminRoute(false);
+    setSelectedTitleDetail(null);
+    setSection('home');
+  };
+
+  if (isAdminRoute) {
+    return <AdminConsole onExitAdmin={exitAdmin} />;
+  }
+
+  const handleNavigate = (next: AppSection) => {
+    setSelectedTitleDetail(null);
+    setSection(next);
+  };
+
+  const handleResumeItem = (
+    itemId: string,
+    itemType: 'channel' | 'movie' | 'series',
+    episodeId?: string,
+  ) => {
+    if (itemType === 'channel') {
+      const ch = catalog.channels.find((c) => c.id === itemId);
+      if (ch) setPlayerSelection({ type: 'channel', channel: ch });
+    } else {
+      const title = catalog.titles.find((ti) => ti.id === itemId);
+      if (title) setPlayerSelection({ type: 'title', title, initialEpisodeId: episodeId });
+    }
+  };
+
+  return (
+    <div className="min-h-screen bg-[#07080A] text-[#F4F5F7] flex flex-col">
+      <Navbar
+        activeSection={section}
+        onNavigate={handleNavigate}
+        searchQuery={searchQuery}
+        onSearchChange={(q) => {
+          setSearchQuery(q);
+          if (q.trim()) {
+            setSelectedTitleDetail(null);
+            if (section === 'plans' || section === 'account') {
+              setSection('home');
+            }
+          }
+        }}
+      />
+
+      <main className="flex-1">
+        {section === 'plans' || section === 'account' ? (
+          <AccountAndPlansView
+            initialTab={section === 'plans' ? 'subscription' : 'subscription'}
+            onOpenAdmin={enterAdmin}
+            onResumeItem={handleResumeItem}
+          />
+        ) : selectedTitleDetail ? (
+          <TitleDetailView
+            titleId={selectedTitleDetail.id}
+            initialTitle={selectedTitleDetail}
+            onBack={() => setSelectedTitleDetail(null)}
+            onPlay={setPlayerSelection}
+            onSelectTitle={(nextTitle) => setSelectedTitleDetail(nextTitle)}
+          />
+        ) : (
+          <CatalogBrowser
+            section={section}
+            searchQuery={searchQuery}
+            onNavigate={handleNavigate}
+            onPlay={setPlayerSelection}
+            onOpenTitle={(title) => setSelectedTitleDetail(title)}
+            onClearSearch={() => setSearchQuery('')}
+          />
+        )}
+      </main>
+
+      <footer className="border-t border-white/[0.08] py-8 px-4 sm:px-8 mb-14 md:mb-0">
+        <div className="max-w-[1440px] mx-auto flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-[#9AA2B1]">
+          <span className="font-display font-semibold text-[#F4F5F7]">{t.brand}</span>
+          <span>
+            © {new Date().getFullYear()} StreamX · Licensed HLS & MPEG-DASH Streaming Platform
+          </span>
+        </div>
+      </footer>
+
+      {playerSelection && (
+        <VideoPlayerModal
+          selection={playerSelection}
+          onClose={() => setPlayerSelection(null)}
+          onGoPlans={() => handleNavigate('plans')}
+          onSwitchChannel={(nextCh) => setPlayerSelection({ type: 'channel', channel: nextCh })}
+        />
+      )}
+
+      <AuthModal />
+    </div>
+  );
+}
+
+export default function App() {
+  return (
+    <ErrorBoundary>
+      <AppProvider>
+        <StreamXWorkspace />
+      </AppProvider>
+    </ErrorBoundary>
+  );
+}

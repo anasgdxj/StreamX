@@ -1,0 +1,367 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated user account, language preference, RBAC role, and active subscription state.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "maxLength": 254 },
+        "displayName": { "type": "string", "maxLength": 120 },
+        "photoURL": { "type": "string", "maxLength": 512 },
+        "role": { "type": "string", "enum": ["user", "moderator", "admin"] },
+        "preferredLang": { "type": "string", "enum": ["ar", "en", "tr"] },
+        "subscriptionStatus": { "type": "string", "enum": ["none", "active", "expired", "cancelled"] },
+        "subscriptionPlanId": { "type": "string", "maxLength": 128 },
+        "activeSubscriptionId": { "type": "string", "maxLength": 256 },
+        "subscriptionExpiresAt": { "type": "string", "format": "date-time" },
+        "maxDevices": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "role", "preferredLang", "subscriptionStatus", "maxDevices", "createdAt", "updatedAt"]
+    },
+    "AdminRecord": {
+      "title": "AdminRecord",
+      "description": "Authoritative RBAC administrator grant record.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "maxLength": 254 },
+        "role": { "type": "string", "enum": ["admin", "moderator"] },
+        "grantedBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "role", "createdAt"]
+    },
+    "Country": {
+      "title": "Country",
+      "description": "Supported broadcast country or region.",
+      "type": "object",
+      "properties": {
+        "code": { "type": "string", "maxLength": 12 },
+        "nameAr": { "type": "string", "maxLength": 80 },
+        "nameEn": { "type": "string", "maxLength": 80 },
+        "nameTr": { "type": "string", "maxLength": 80 },
+        "region": { "type": "string", "maxLength": 40 },
+        "sortOrder": { "type": "integer" },
+        "isActive": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["code", "nameAr", "nameEn", "nameTr", "isActive", "createdAt", "updatedAt"]
+    },
+    "Category": {
+      "title": "Category",
+      "description": "Content genre or channel classification.",
+      "type": "object",
+      "properties": {
+        "slug": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "nameAr": { "type": "string", "maxLength": 80 },
+        "nameEn": { "type": "string", "maxLength": 80 },
+        "nameTr": { "type": "string", "maxLength": 80 },
+        "kind": { "type": "string", "enum": ["live", "movie", "series", "all"] },
+        "sortOrder": { "type": "integer" },
+        "isActive": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["slug", "nameAr", "nameEn", "nameTr", "kind", "isActive", "createdAt", "updatedAt"]
+    },
+    "Plan": {
+      "title": "Plan",
+      "description": "Monthly or annual subscription package.",
+      "type": "object",
+      "properties": {
+        "slug": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "nameAr": { "type": "string", "maxLength": 100 },
+        "nameEn": { "type": "string", "maxLength": 100 },
+        "nameTr": { "type": "string", "maxLength": 100 },
+        "descriptionAr": { "type": "string", "maxLength": 300 },
+        "descriptionEn": { "type": "string", "maxLength": 300 },
+        "descriptionTr": { "type": "string", "maxLength": 300 },
+        "billingCycle": { "type": "string", "enum": ["monthly", "annual"] },
+        "priceUsd": { "type": "number" },
+        "priceTry": { "type": "number" },
+        "priceEur": { "type": "number" },
+        "maxDevices": { "type": "integer" },
+        "maxQuality": { "type": "string", "enum": ["HD", "4K"] },
+        "includesLiveTv": { "type": "boolean" },
+        "isActive": { "type": "boolean" },
+        "sortOrder": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["slug", "nameAr", "nameEn", "nameTr", "billingCycle", "priceUsd", "priceTry", "maxDevices", "maxQuality", "includesLiveTv", "isActive", "createdAt", "updatedAt"]
+    },
+    "Channel": {
+      "title": "Channel",
+      "description": "Public metadata for a licensed Live TV channel (stream URL stored separately in MediaSource).",
+      "type": "object",
+      "properties": {
+        "slug": { "type": "string", "maxLength": 80, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "nameAr": { "type": "string", "maxLength": 120 },
+        "nameEn": { "type": "string", "maxLength": 120 },
+        "nameTr": { "type": "string", "maxLength": 120 },
+        "descriptionAr": { "type": "string", "maxLength": 400 },
+        "descriptionEn": { "type": "string", "maxLength": 400 },
+        "descriptionTr": { "type": "string", "maxLength": 400 },
+        "countryId": { "type": "string", "maxLength": 64 },
+        "categoryId": { "type": "string", "maxLength": 64 },
+        "posterUrl": { "type": "string", "maxLength": 512 },
+        "streamType": { "type": "string", "enum": ["hls", "dash"] },
+        "channelNumber": { "type": "integer" },
+        "isFreePreview": { "type": "boolean" },
+        "isFeatured": { "type": "boolean" },
+        "licenseHolder": { "type": "string", "maxLength": 160 },
+        "isActive": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["slug", "nameAr", "nameEn", "nameTr", "countryId", "categoryId", "streamType", "channelNumber", "isFreePreview", "licenseHolder", "isActive", "createdAt", "updatedAt"]
+    },
+    "Title": {
+      "title": "Title",
+      "description": "Public metadata for a licensed Movie or Series.",
+      "type": "object",
+      "properties": {
+        "slug": { "type": "string", "maxLength": 80, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "kind": { "type": "string", "enum": ["movie", "series"] },
+        "titleAr": { "type": "string", "maxLength": 140 },
+        "titleEn": { "type": "string", "maxLength": 140 },
+        "titleTr": { "type": "string", "maxLength": 140 },
+        "synopsisAr": { "type": "string", "maxLength": 1000 },
+        "synopsisEn": { "type": "string", "maxLength": 1000 },
+        "synopsisTr": { "type": "string", "maxLength": 1000 },
+        "posterUrl": { "type": "string", "maxLength": 512 },
+        "backdropUrl": { "type": "string", "maxLength": 512 },
+        "releaseYear": { "type": "integer" },
+        "durationMinutes": { "type": "integer" },
+        "ageRating": { "type": "string", "maxLength": 16 },
+        "countryId": { "type": "string", "maxLength": 64 },
+        "categoryIds": { "type": "array" },
+        "cast": { "type": "array" },
+        "streamType": { "type": "string", "enum": ["hls", "dash"] },
+        "isFeatured": { "type": "boolean" },
+        "isFreePreview": { "type": "boolean" },
+        "seasonCount": { "type": "integer" },
+        "licenseHolder": { "type": "string", "maxLength": 160 },
+        "isActive": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["slug", "kind", "titleAr", "titleEn", "titleTr", "releaseYear", "durationMinutes", "countryId", "streamType", "isFeatured", "isFreePreview", "licenseHolder", "isActive", "createdAt", "updatedAt"]
+    },
+    "Episode": {
+      "title": "Episode",
+      "description": "Series episode metadata.",
+      "type": "object",
+      "properties": {
+        "titleId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "seasonNumber": { "type": "integer" },
+        "episodeNumber": { "type": "integer" },
+        "titleAr": { "type": "string", "maxLength": 140 },
+        "titleEn": { "type": "string", "maxLength": 140 },
+        "titleTr": { "type": "string", "maxLength": 140 },
+        "synopsisAr": { "type": "string", "maxLength": 600 },
+        "synopsisEn": { "type": "string", "maxLength": 600 },
+        "synopsisTr": { "type": "string", "maxLength": 600 },
+        "durationMinutes": { "type": "integer" },
+        "thumbnailUrl": { "type": "string", "maxLength": 512 },
+        "streamType": { "type": "string", "enum": ["hls", "dash"] },
+        "isFreePreview": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["titleId", "seasonNumber", "episodeNumber", "titleAr", "titleEn", "titleTr", "durationMinutes", "streamType", "isFreePreview", "createdAt", "updatedAt"]
+    },
+    "MediaSource": {
+      "title": "MediaSource",
+      "description": "Protected HLS/DASH stream URL gated by subscription or free-preview flag.",
+      "type": "object",
+      "properties": {
+        "targetType": { "type": "string", "enum": ["channel", "movie", "episode"] },
+        "targetId": { "type": "string", "maxLength": 128 },
+        "streamType": { "type": "string", "enum": ["hls", "dash"] },
+        "streamUrl": { "type": "string", "maxLength": 1024 },
+        "licenseNote": { "type": "string", "maxLength": 240 },
+        "isFreePreview": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["targetType", "targetId", "streamType", "streamUrl", "isFreePreview", "updatedAt"]
+    },
+    "Favorite": {
+      "title": "Favorite",
+      "description": "User bookmarked channel, movie, or series.",
+      "type": "object",
+      "properties": {
+        "itemId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "itemType": { "type": "string", "enum": ["channel", "movie", "series"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["itemId", "itemType", "createdAt"]
+    },
+    "WatchHistoryEntry": {
+      "title": "WatchHistoryEntry",
+      "description": "Playback progress and resume state.",
+      "type": "object",
+      "properties": {
+        "itemId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "itemType": { "type": "string", "enum": ["channel", "movie", "series"] },
+        "episodeId": { "type": "string", "maxLength": 128 },
+        "titleSnapshot": { "type": "string", "maxLength": 160 },
+        "posterUrl": { "type": "string", "maxLength": 512 },
+        "progressSeconds": { "type": "integer" },
+        "durationSeconds": { "type": "integer" },
+        "completed": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["itemId", "itemType", "titleSnapshot", "progressSeconds", "durationSeconds", "completed", "updatedAt"]
+    },
+    "DeviceSession": {
+      "title": "DeviceSession",
+      "description": "Registered playback device linked to user account.",
+      "type": "object",
+      "properties": {
+        "deviceId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "deviceName": { "type": "string", "maxLength": 120 },
+        "platform": { "type": "string", "enum": ["web", "android", "android_tv", "ios", "desktop"] },
+        "lastActiveAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["deviceId", "deviceName", "platform", "lastActiveAt", "createdAt"]
+    },
+    "UserNotification": {
+      "title": "UserNotification",
+      "description": "In-app notification for billing, releases, or security.",
+      "type": "object",
+      "properties": {
+        "titleAr": { "type": "string", "maxLength": 140 },
+        "titleEn": { "type": "string", "maxLength": 140 },
+        "titleTr": { "type": "string", "maxLength": 140 },
+        "bodyAr": { "type": "string", "maxLength": 400 },
+        "bodyEn": { "type": "string", "maxLength": 400 },
+        "bodyTr": { "type": "string", "maxLength": 400 },
+        "kind": { "type": "string", "enum": ["system", "billing", "release"] },
+        "isRead": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["titleAr", "titleEn", "titleTr", "bodyAr", "bodyEn", "bodyTr", "kind", "isRead", "createdAt"]
+    },
+    "ActivationCode": {
+      "title": "ActivationCode",
+      "description": "Hashed single-use activation voucher for StreamX subscriptions.",
+      "type": "object",
+      "properties": {
+        "codeHash": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "codePreview": { "type": "string", "maxLength": 32 },
+        "planId": { "type": "string", "maxLength": 128 },
+        "durationDays": { "type": "integer" },
+        "status": { "type": "string", "enum": ["active", "redeemed", "revoked"] },
+        "redeemedByUid": { "type": "string", "maxLength": 128 },
+        "redeemedAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["codeHash", "codePreview", "planId", "durationDays", "status", "createdAt"]
+    },
+    "Subscription": {
+      "title": "Subscription",
+      "description": "Verified subscription ledger record.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "planId": { "type": "string", "maxLength": 128 },
+        "status": { "type": "string", "enum": ["active", "expired", "cancelled"] },
+        "paymentProvider": { "type": "string", "enum": ["activation_code", "stripe", "admin_grant"] },
+        "providerRef": { "type": "string", "maxLength": 160 },
+        "amount": { "type": "number" },
+        "currency": { "type": "string", "maxLength": 8 },
+        "startsAt": { "type": "string", "format": "date-time" },
+        "expiresAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "planId", "status", "paymentProvider", "providerRef", "amount", "currency", "startsAt", "expiresAt", "createdAt"]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Immutable administrative audit trail.",
+      "type": "object",
+      "properties": {
+        "actorUid": { "type": "string", "maxLength": 128 },
+        "actorEmail": { "type": "string", "maxLength": 254 },
+        "action": { "type": "string", "maxLength": 120 },
+        "targetType": { "type": "string", "maxLength": 64 },
+        "targetId": { "type": "string", "maxLength": 128 },
+        "details": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["actorUid", "actorEmail", "action", "targetType", "targetId", "details", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{uid}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user account profiles and subscription status."
+    },
+    "/users/{uid}/favorites/{itemId}": {
+      "schema": { "$ref": "#/entities/Favorite" },
+      "description": "User saved favorites."
+    },
+    "/users/{uid}/watch_history/{itemId}": {
+      "schema": { "$ref": "#/entities/WatchHistoryEntry" },
+      "description": "User watch history and resume positions."
+    },
+    "/users/{uid}/devices/{deviceId}": {
+      "schema": { "$ref": "#/entities/DeviceSession" },
+      "description": "User registered playback devices."
+    },
+    "/users/{uid}/notifications/{notificationId}": {
+      "schema": { "$ref": "#/entities/UserNotification" },
+      "description": "User in-app notifications."
+    },
+    "/admins/{uid}": {
+      "schema": { "$ref": "#/entities/AdminRecord" },
+      "description": "Authoritative admin role markers."
+    },
+    "/countries/{countryId}": {
+      "schema": { "$ref": "#/entities/Country" },
+      "description": "Catalog countries."
+    },
+    "/categories/{categoryId}": {
+      "schema": { "$ref": "#/entities/Category" },
+      "description": "Catalog genres and channel categories."
+    },
+    "/plans/{planId}": {
+      "schema": { "$ref": "#/entities/Plan" },
+      "description": "Subscription plans."
+    },
+    "/channels/{channelId}": {
+      "schema": { "$ref": "#/entities/Channel" },
+      "description": "Live TV channel metadata (excluding protected stream URLs)."
+    },
+    "/titles/{titleId}": {
+      "schema": { "$ref": "#/entities/Title" },
+      "description": "Movies and series metadata (excluding protected stream URLs)."
+    },
+    "/titles/{titleId}/episodes/{episodeId}": {
+      "schema": { "$ref": "#/entities/Episode" },
+      "description": "Series episode metadata."
+    },
+    "/media_sources/{sourceId}": {
+      "schema": { "$ref": "#/entities/MediaSource" },
+      "description": "Protected licensed HLS/DASH stream URLs."
+    },
+    "/activation_codes/{codeHash}": {
+      "schema": { "$ref": "#/entities/ActivationCode" },
+      "description": "Hashed single-use activation vouchers."
+    },
+    "/subscriptions/{subId}": {
+      "schema": { "$ref": "#/entities/Subscription" },
+      "description": "Verified subscription ledger."
+    },
+    "/audit_logs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLog" },
+      "description": "Immutable admin audit log."
+    }
+  }
+}

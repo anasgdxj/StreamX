@@ -1,0 +1,534 @@
+import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import type { AddressInfo } from 'node:net';
+import test, { after, before, beforeEach } from 'node:test';
+import { dbQuery, ensureDbReady, resetTestDatabase } from '../../db/database.ts';
+import { createApiApp } from '../../../server.ts';
+import { resetAllRateLimiters } from '../middleware/security.ts';
+import {
+  setPaymentProviderForTests,
+  type CheckoutSessionRequest,
+  type CheckoutSessionResult,
+  type PaymentProviderAdapter,
+  type VerifiedPaymentResult,
+} from '../services/paymentProvider.ts';
+
+process.env.STREAMX_PG_MEMORY = '1';
+process.env.SESSION_SIGNING_SECRET = 'test-session-secret-phase2-32chars';
+process.env.PLAYBACK_SIGNING_SECRET = 'test-playback-secret-phase2-32chars';
+
+let baseUrl = '';
+let closeServer: () => Promise<void>;
+
+async function api(
+  method: string,
+  pathname: string,
+  options?: { token?: string; body?: unknown; headers?: Record<string, string>; rawBody?: string },
+) {
+  const headers: Record<string, string> = { ...(options?.headers ?? {}) };
+  if (options?.token) {
+    headers.Authorization = `Bearer ${options.token}`;
+  }
+  let body: string | undefined;
+  if (options?.rawBody !== undefined) {
+    headers['Content-Type'] = headers['Content-Type'] || 'application/json';
+    body = options.rawBody;
+  } else if (options?.body !== undefined) {
+    headers['Content-Type'] = 'application/json';
+    body = JSON.stringify(options.body);
+  }
+  const res = await fetch(`${baseUrl}${pathname}`, { method, headers, body });
+  const text = await res.text();
+  let json: Record<string, unknown> = {};
+  try {
+    json = text ? (JSON.parse(text) as Record<string, unknown>) : {};
+  } catch {
+    json = { raw: text };
+  }
+  return { status: res.status, json };
+}
+
+async function registerAndLogin(email: string, password = 'StrongPass!2026', displayName = 'StreamX User') {
+  const reg = await api('POST', '/api/v1/auth/register', {
+    body: { email, password, displayName, preferredLang: 'en' },
+  });
+  assert.equal(reg.status, 201);
+  const verifyToken = String(reg.json.devVerificationToken || '');
+  assert.ok(verifyToken.length >= 16);
+
+  const verified = await api('POST', '/api/v1/auth/verify-email', {
+    body: { token: verifyToken },
+  });
+  assert.equal(verified.status, 200);
+  assert.equal(verified.json.emailVerified, true);
+
+  const login = await api('POST', '/api/v1/auth/login', {
+    body: { email, password, deviceId: `dev-${email}`, deviceName: 'Test Browser', platform: 'web' },
+  });
+  assert.equal(login.status, 200);
+  return {
+    userId: String((login.json.user as Record<string, unknown>).uid),
+    token: String(login.json.token),
+  };
+}
+
+before(async () => {
+  const app = createApiApp();
+  const server = app.listen(0);
+  await new Promise<void>((resolve) => server.once('listening', () => resolve()));
+  const addr = server.address() as AddressInfo;
+  baseUrl = `http://127.0.0.1:${addr.port}`;
+  closeServer = () =>
+    new Promise<void>((resolve, reject) => server.close((err) => (err ? reject(err) : resolve())));
+});
+
+beforeEach(async () => {
+  resetAllRateLimiters();
+  await resetTestDatabase();
+  await ensureDbReady();
+});
+
+after(async () => {
+  await closeServer();
+  await resetTestDatabase();
+});
+
+test('Auth: registration, email verification, 5-attempt brute-force lockout, and password reset revoking sessions', async () => {
+  const { userId, token } = await registerAndLogin('viewer@streamx.test', 'InitialPass!99', 'Viewer One');
+
+  const meRes = await api('GET', '/api/v1/auth/me', { token });
+  assert.equal(meRes.status, 200);
+  assert.equal(meRes.json.emailVerified, true);
+  assert.equal(meRes.json.role, 'user');
+
+  // 5 consecutive wrong password attempts lock the account (423)
+  for (let i = 1; i <= 4; i++) {
+    const fail = await api('POST', '/api/v1/auth/login', {
+      body: { email: 'viewer@streamx.test', password: 'WrongPassword!' },
+    });
+    assert.equal(fail.status, 401);
+  }
+  const locked = await api('POST', '/api/v1/auth/login', {
+    body: { email: 'viewer@streamx.test', password: 'WrongPassword!' },
+  });
+  assert.equal(locked.status, 423);
+  assert.equal(locked.json.error, 'ACCOUNT_LOCKED');
+
+  // Even the valid password is rejected while locked
+  const stillLocked = await api('POST', '/api/v1/auth/login', {
+    body: { email: 'viewer@streamx.test', password: 'InitialPass!99' },
+  });
+  assert.equal(stillLocked.status, 423);
+
+  // Forgot + reset password unlocks account & revokes previous active sessions
+  const forgot = await api('POST', '/api/v1/auth/forgot-password', {
+    body: { email: 'viewer@streamx.test' },
+  });
+  assert.equal(forgot.status, 200);
+  const resetToken = String(forgot.json.devResetToken || '');
+  assert.ok(resetToken.length >= 16);
+
+  const reset = await api('POST', '/api/v1/auth/reset-password', {
+    body: { token: resetToken, newPassword: 'RotatedPass!2026' },
+  });
+  assert.equal(reset.status, 200);
+
+  // Prior session token must be revoked now
+  const revokedSession = await api('GET', '/api/v1/auth/me', { token });
+  assert.equal(revokedSession.status, 401);
+
+  // New password logs in cleanly
+  const newLogin = await api('POST', '/api/v1/auth/login', {
+    body: { email: 'viewer@streamx.test', password: 'RotatedPass!2026', deviceId: 'dev-fresh' },
+  });
+  assert.equal(newLogin.status, 200);
+  assert.equal(String((newLogin.json.user as Record<string, unknown>).uid), userId);
+});
+
+test('Public catalog & episodes never expose protected media_sources streamUrl', async () => {
+  const catalog = await api('GET', '/api/v1/catalog');
+  assert.equal(catalog.status, 200);
+  const serialized = JSON.stringify(catalog.json);
+  assert.equal(serialized.includes('streamUrl'), false);
+  assert.equal(serialized.includes('.m3u8'), false);
+  assert.equal(serialized.includes('.mpd'), false);
+
+  const episodes = await api('GET', '/api/v1/titles/title_bosphorus_horizon/episodes');
+  assert.equal(episodes.status, 200);
+  assert.equal(JSON.stringify(episodes.json).includes('streamUrl'), false);
+  assert.equal(JSON.stringify(episodes.json).includes('.m3u8'), false);
+});
+
+test('RBAC: enforces 5-tier permissions on backend and records immutable admin_audit_logs', async () => {
+  const superAdmin = await registerAndLogin('super@streamx.test', 'SuperPass!2026', 'Super Admin');
+  const manager = await registerAndLogin('cm@streamx.test', 'ManagerPass!2026', 'Content Manager');
+  const support = await registerAndLogin('sup@streamx.test', 'SupportPass!2026', 'Support Agent');
+  const admin = await registerAndLogin('adm@streamx.test', 'AdminPass!2026', 'Platform Admin');
+  const normalUser = await registerAndLogin('member@streamx.test', 'MemberPass!2026', 'Normal Member');
+
+  // Bootstrap super_admin role directly in PostgreSQL
+  await dbQuery(`UPDATE users SET role_id = 'role_super_admin' WHERE id = $1`, [superAdmin.userId]);
+
+  // Standard user must be denied admin dashboard (403)
+  const userDash = await api('GET', '/api/v1/admin/dashboard', { token: normalUser.token });
+  assert.equal(userDash.status, 403);
+
+  // Super Admin promotes manager, support, and admin via RBAC endpoint
+  for (const [uid, role] of [
+    [manager.userId, 'content_manager'],
+    [support.userId, 'support'],
+    [admin.userId, 'admin'],
+  ] as const) {
+    const promote = await api('PATCH', `/api/v1/admin/users/${uid}/access`, {
+      token: superAdmin.token,
+      body: { role },
+    });
+    assert.equal(promote.status, 200);
+  }
+
+  // Content Manager CAN create channels/titles/episodes, CANNOT generate codes or change roles
+  const cmChannel = await api('POST', '/api/v1/admin/channels', {
+    token: manager.token,
+    body: {
+      id: 'ch_test_cinema',
+      nameAr: 'سينما الاختبار',
+      nameEn: 'Test Cinema Live',
+      nameTr: 'Test Sinema',
+      countryId: 'tr',
+      categoryId: 'cinema',
+      streamType: 'hls',
+      channelNumber: 55,
+      isFreePreview: false,
+      licenseHolder: 'StreamX Rights',
+      streamUrl: 'https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8',
+    },
+  });
+  assert.equal(cmChannel.status, 201);
+
+  const cmCodeForbidden = await api('POST', '/api/v1/admin/codes', {
+    token: manager.token,
+    body: { planId: 'plan_cinema_4k_monthly', durationDays: 30 },
+  });
+  assert.equal(cmCodeForbidden.status, 403);
+
+  // Support CAN generate activation codes, CANNOT modify catalog or roles
+  const supCode = await api('POST', '/api/v1/admin/codes', {
+    token: support.token,
+    body: { planId: 'plan_cinema_4k_monthly', durationDays: 30 },
+  });
+  assert.equal(supCode.status, 201);
+  assert.ok(String(supCode.json.plainCode).startsWith('SX-'));
+
+  const supChannelForbidden = await api('POST', '/api/v1/admin/channels', {
+    token: support.token,
+    body: {
+      nameAr: 'محظور',
+      nameEn: 'Forbidden',
+      nameTr: 'Yasak',
+      countryId: 'tr',
+      categoryId: 'cinema',
+      streamType: 'hls',
+      channelNumber: 99,
+      isFreePreview: false,
+      licenseHolder: 'None',
+    },
+  });
+  assert.equal(supChannelForbidden.status, 403);
+
+  // Admin CAN grant subscriptions, CANNOT alter roles (roles:manage is super_admin only)
+  const adminRoleForbidden = await api('PATCH', `/api/v1/admin/users/${normalUser.userId}/access`, {
+    token: admin.token,
+    body: { role: 'super_admin' },
+  });
+  assert.equal(adminRoleForbidden.status, 403);
+
+  // Audit logs exist in PostgreSQL for admin actions
+  const dash = await api('GET', '/api/v1/admin/dashboard', { token: superAdmin.token });
+  assert.equal(dash.status, 200);
+  const logs = dash.json.auditLogs as Array<{ action: string }>;
+  assert.ok(logs.some((l) => l.action === 'SAVE_CHANNEL'));
+  assert.ok(logs.some((l) => l.action === 'CREATE_ACTIVATION_CODE'));
+  assert.ok(logs.some((l) => l.action === 'UPDATE_USER_ACCESS'));
+});
+
+test('Subscriptions, Activation Codes, Expired/Cancelled blocking, and Device Limit playback gate', async () => {
+  const admin = await registerAndLogin('owner@streamx.test', 'OwnerPass!2026', 'Owner');
+  await dbQuery(`UPDATE users SET role_id = 'role_super_admin' WHERE id = $1`, [admin.userId]);
+
+  const viewer = await registerAndLogin('subviewer@streamx.test', 'ViewerPass!2026', 'Sub Viewer');
+
+  // Unauthenticated playback for paid channel -> 401
+  const unauthPlay = await api('POST', '/api/v1/playback/authorize', {
+    body: { targetType: 'channel', targetId: 'ch_arabia_cinema', deviceId: 'dev-1' },
+  });
+  assert.equal(unauthPlay.status, 401);
+
+  // Authenticated without subscription -> 403 SUBSCRIPTION_REQUIRED
+  const unpaidPlay = await api('POST', '/api/v1/playback/authorize', {
+    token: viewer.token,
+    body: { targetType: 'channel', targetId: 'ch_arabia_cinema', deviceId: 'dev-1' },
+  });
+  assert.equal(unpaidPlay.status, 403);
+  assert.equal(unpaidPlay.json.error, 'SUBSCRIPTION_REQUIRED');
+
+  // Free preview playback succeeds even without subscription
+  const freePlay = await api('POST', '/api/v1/playback/authorize', {
+    token: viewer.token,
+    body: { targetType: 'channel', targetId: 'ch_streamx_news_intl', deviceId: 'dev-1' },
+  });
+  assert.equal(freePlay.status, 200);
+  assert.ok(String(freePlay.json.streamUrl).includes('.m3u8'));
+
+  // Generate and redeem single-use activation code (Essential Monthly -> max 2 devices)
+  const createdCode = await api('POST', '/api/v1/admin/codes', {
+    token: admin.token,
+    body: { planId: 'plan_essential_monthly', durationDays: 30 },
+  });
+  assert.equal(createdCode.status, 201);
+  const plainCode = String(createdCode.json.plainCode);
+
+  const redeem1 = await api('POST', '/api/v1/subscriptions/redeem-code', {
+    token: viewer.token,
+    body: { code: plainCode },
+  });
+  assert.equal(redeem1.status, 200);
+  assert.equal(redeem1.json.planId, 'plan_essential_monthly');
+
+  // Duplicate code redemption must fail
+  const redeem2 = await api('POST', '/api/v1/subscriptions/redeem-code', {
+    token: viewer.token,
+    body: { code: plainCode },
+  });
+  assert.equal(redeem2.status, 400);
+  assert.equal(redeem2.json.error, 'CODE_ALREADY_USED');
+
+  // Playback now authorized for paid content
+  const paidPlay = await api('POST', '/api/v1/playback/authorize', {
+    token: viewer.token,
+    body: { targetType: 'channel', targetId: 'ch_arabia_cinema', deviceId: `dev-${'subviewer@streamx.test'}` },
+  });
+  assert.equal(paidPlay.status, 200);
+  assert.ok(String(paidPlay.json.playbackToken).length > 16);
+  assert.ok(String(paidPlay.json.streamUrl).includes('.m3u8'));
+
+  // Device limit enforcement (Essential Monthly allows 2 devices; login already registered dev-subviewer@streamx.test)
+  const dev2 = await api('POST', '/api/v1/account/devices/register', {
+    token: viewer.token,
+    body: { deviceId: 'tv-living-room', deviceName: 'Android TV', platform: 'android_tv' },
+  });
+  assert.equal(dev2.status, 200);
+
+  const dev3 = await api('POST', '/api/v1/account/devices/register', {
+    token: viewer.token,
+    body: { deviceId: 'phone-3rd-device', deviceName: 'Extra Phone', platform: 'android' },
+  });
+  assert.equal(dev3.status, 403);
+  assert.equal(dev3.json.error, 'DEVICE_LIMIT_REACHED');
+
+  // Expired subscription blocks playback
+  await dbQuery(`UPDATE subscriptions SET expires_at = NOW() - INTERVAL '1 day' WHERE user_id = $1`, [
+    viewer.userId,
+  ]);
+  const expiredPlay = await api('POST', '/api/v1/playback/authorize', {
+    token: viewer.token,
+    body: { targetType: 'channel', targetId: 'ch_arabia_cinema', deviceId: `dev-${'subviewer@streamx.test'}` },
+  });
+  assert.equal(expiredPlay.status, 403);
+  assert.equal(expiredPlay.json.error, 'SUBSCRIPTION_REQUIRED');
+
+  // Restore active expiry, then cancel subscription -> also blocks playback
+  await dbQuery(`UPDATE subscriptions SET expires_at = NOW() + INTERVAL '20 days' WHERE user_id = $1`, [
+    viewer.userId,
+  ]);
+  const cancelRes = await api('POST', '/api/v1/subscriptions/cancel', { token: viewer.token });
+  assert.equal(cancelRes.status, 200);
+  const cancelledPlay = await api('POST', '/api/v1/playback/authorize', {
+    token: viewer.token,
+    body: { targetType: 'channel', targetId: 'ch_arabia_cinema', deviceId: `dev-${'subviewer@streamx.test'}` },
+  });
+  assert.equal(cancelledPlay.status, 403);
+});
+
+test('Payments & Webhooks: Idempotency-Key checkout, HMAC webhook verification, and duplicate event protection', async () => {
+  const testWebhookSecret = 'whsec_test_secret_streamx_phase2';
+  let providerSessionCreations = 0;
+
+  const mockProvider: PaymentProviderAdapter = {
+    name: 'stripe',
+    isConfigured: () => true,
+    async createCheckoutSession(req: CheckoutSessionRequest): Promise<CheckoutSessionResult> {
+      providerSessionCreations += 1;
+      return {
+        providerSessionId: `cs_test_${req.idempotencyKey}`,
+        checkoutUrl: `https://checkout.stripe.test/pay/${req.idempotencyKey}`,
+      };
+    },
+    async verifySession(): Promise<VerifiedPaymentResult | null> {
+      return null;
+    },
+    parseAndVerifyWebhook(rawBody: Buffer, signatureHeader: string): VerifiedPaymentResult | null {
+      const expected = crypto.createHmac('sha256', testWebhookSecret).update(rawBody).digest('hex');
+      if (signatureHeader !== expected) {
+        throw new Error('INVALID_WEBHOOK_SIGNATURE');
+      }
+      const parsed = JSON.parse(rawBody.toString('utf8')) as {
+        eventId: string;
+        sessionId: string;
+        paymentId: string;
+        userId: string;
+        planId: string;
+        amountCents: number;
+      };
+      return {
+        verified: true,
+        providerEventId: parsed.eventId,
+        providerSessionId: parsed.sessionId,
+        providerPaymentId: parsed.paymentId,
+        userId: parsed.userId,
+        planId: parsed.planId,
+        amountCents: parsed.amountCents,
+        currency: 'USD',
+      };
+    },
+  };
+  setPaymentProviderForTests(mockProvider);
+
+  const buyer = await registerAndLogin('buyer@streamx.test', 'BuyerPass!2026', 'Buyer');
+
+  // Create checkout twice with the exact same Idempotency-Key -> only 1 provider call
+  const chk1 = await api('POST', '/api/v1/payments/create-checkout', {
+    token: buyer.token,
+    headers: { 'Idempotency-Key': 'idem_order_quarterly_001' },
+    body: { planId: 'plan_cinema_quarterly', currency: 'USD' },
+  });
+  assert.equal(chk1.status, 200);
+  const chk2 = await api('POST', '/api/v1/payments/create-checkout', {
+    token: buyer.token,
+    headers: { 'Idempotency-Key': 'idem_order_quarterly_001' },
+    body: { planId: 'plan_cinema_quarterly', currency: 'USD' },
+  });
+  assert.equal(chk2.status, 200);
+  assert.equal(chk2.json.idempotentReplay, true);
+  assert.equal(providerSessionCreations, 1);
+
+  // Prepare signed webhook payload
+  const webhookPayload = JSON.stringify({
+    eventId: 'evt_test_paid_001',
+    sessionId: chk1.json.sessionId,
+    paymentId: 'pi_test_paid_001',
+    userId: buyer.userId,
+    planId: 'plan_cinema_quarterly',
+    amountCents: 3599,
+  });
+  const validSig = crypto.createHmac('sha256', testWebhookSecret).update(webhookPayload).digest('hex');
+
+  // Invalid signature rejected with 400 and does NOT activate subscription
+  const badWebhook = await api('POST', '/api/v1/payments/webhook/stripe', {
+    headers: { 'stripe-signature': 'tampered-signature' },
+    rawBody: webhookPayload,
+  });
+  assert.equal(badWebhook.status, 400);
+
+  const stillNoSub = await api('GET', '/api/v1/subscriptions/current', { token: buyer.token });
+  assert.equal((stillNoSub.json.current as Record<string, unknown>).subscriptionStatus, 'none');
+
+  // Valid signed webhook activates subscription
+  const goodWebhook = await api('POST', '/api/v1/payments/webhook/stripe', {
+    headers: { 'stripe-signature': validSig },
+    rawBody: webhookPayload,
+  });
+  assert.equal(goodWebhook.status, 200);
+  assert.equal(goodWebhook.json.duplicate, false);
+
+  const activeSub1 = await api('GET', '/api/v1/subscriptions/current', { token: buyer.token });
+  const cur1 = activeSub1.json.current as Record<string, unknown>;
+  assert.equal(cur1.subscriptionStatus, 'active');
+  assert.equal(cur1.subscriptionPlanId, 'plan_cinema_quarterly');
+
+  // Replaying exact same webhook event is idempotent and does NOT duplicate subscription
+  const replayWebhook = await api('POST', '/api/v1/payments/webhook/stripe', {
+    headers: { 'stripe-signature': validSig },
+    rawBody: webhookPayload,
+  });
+  assert.equal(replayWebhook.status, 200);
+  assert.equal(replayWebhook.json.duplicate, true);
+
+  const subCountRes = await dbQuery<{ cnt: string }>('SELECT COUNT(*)::text AS cnt FROM subscriptions WHERE user_id = $1', [
+    buyer.userId,
+  ]);
+  assert.equal(Number(subCountRes.rows[0].cnt), 1);
+});
+
+test('Phase 3 APIs: EPG schedules, title details + seasons + similar, lastChannelId, resume playback & Media3 contract', async () => {
+  const viewer = await registerAndLogin('p3viewer@streamx.test', 'ViewerPass!2026', 'P3 Viewer');
+
+  // EPG endpoint exposes schedule without stream URLs
+  const epg = await api('GET', '/api/v1/channels/epg');
+  assert.equal(epg.status, 200);
+  const epgChannels = epg.json.channels as Record<string, Array<Record<string, unknown>>>;
+  assert.ok(Array.isArray(epgChannels.ch_streamx_news_intl));
+  assert.ok(epgChannels.ch_streamx_news_intl.length >= 2);
+  assert.equal(JSON.stringify(epg.json).includes('.m3u8'), false);
+
+  // Title detail returns metadata, seasons, episodes, similarTitles, and never exposes streamUrl
+  const detail = await api('GET', '/api/v1/titles/title_bosphorus_horizon');
+  assert.equal(detail.status, 200);
+  const detTitle = detail.json.title as Record<string, unknown>;
+  assert.equal(detTitle.id, 'title_bosphorus_horizon');
+  assert.ok(Array.isArray(detail.json.seasons) && detail.json.seasons.length > 0);
+  assert.ok(Array.isArray(detail.json.episodes) && detail.json.episodes.length > 0);
+  assert.ok(Array.isArray(detail.json.similarTitles) && detail.json.similarTitles.length > 0);
+  assert.equal(JSON.stringify(detail.json).includes('streamUrl'), false);
+  assert.equal(JSON.stringify(detail.json).includes('.m3u8'), false);
+
+  const missing = await api('GET', '/api/v1/titles/nonexistent_title_xyz');
+  assert.equal(missing.status, 404);
+
+  // Persist lastChannelId
+  const saveCh = await api('POST', '/api/v1/account/last-channel', {
+    token: viewer.token,
+    body: { channelId: 'ch_streamx_news_intl' },
+  });
+  assert.equal(saveCh.status, 200);
+  assert.equal(saveCh.json.lastChannelId, 'ch_streamx_news_intl');
+
+  const meRes = await api('GET', '/api/v1/auth/me', { token: viewer.token });
+  assert.equal(meRes.status, 200);
+  assert.equal(meRes.json.lastChannelId, 'ch_streamx_news_intl');
+
+  // Record movie watch progress and confirm playback/authorize returns resumePositionSeconds & Media3 descriptor
+  const saveProgress = await api('POST', '/api/v1/account/watch-history', {
+    token: viewer.token,
+    body: {
+      itemId: 'title_big_buck_family',
+      itemType: 'movie',
+      titleSnapshot: 'Big Buck Bunny',
+      progressSeconds: 245,
+      durationSeconds: 596,
+    },
+  });
+  assert.equal(saveProgress.status, 200);
+
+  const playRes = await api('POST', '/api/v1/playback/authorize', {
+    token: viewer.token,
+    body: { targetType: 'movie', targetId: 'title_big_buck_family', deviceId: `dev-${'p3viewer@streamx.test'}` },
+  });
+  assert.equal(playRes.status, 200);
+  assert.equal(playRes.json.resumePositionSeconds, 245);
+  const exo = playRes.json.exoPlayerMedia as Record<string, unknown>;
+  assert.equal(exo.mediaId, 'title_big_buck_family');
+  assert.equal(exo.mimeType, 'application/x-mpegURL');
+  assert.equal(exo.startPositionMs, 245000);
+  assert.equal(exo.isLive, false);
+
+  // Verify signed playbackToken succeeds on valid token and fails 401 on tampered token
+  const playbackToken = String(playRes.json.playbackToken);
+  const validVerify = await api('GET', `/api/v1/playback/verify-token?token=${encodeURIComponent(playbackToken)}`);
+  assert.equal(validVerify.status, 200);
+  assert.equal(validVerify.json.valid, true);
+  assert.equal(validVerify.json.targetId, 'title_big_buck_family');
+
+  const tamperedVerify = await api('GET', `/api/v1/playback/verify-token?token=${encodeURIComponent(playbackToken + 'tamper')}`);
+  assert.equal(tamperedVerify.status, 401);
+});
+

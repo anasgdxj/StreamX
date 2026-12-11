@@ -1,0 +1,972 @@
+import React, { useCallback, useEffect, useState } from 'react';
+import {
+  ArrowLeft,
+  Check,
+  Database,
+  Film,
+  Globe,
+  KeyRound,
+  LayoutDashboard,
+  Plus,
+  Radio,
+  ShieldAlert,
+  Trash2,
+  Users,
+} from 'lucide-react';
+import { useApp } from '../context/AppContext';
+import { apiFetch } from '../lib/apiClient';
+import type {
+  ActivationCodeRecord,
+  AuditLogEntry,
+  MediaSource,
+  SubscriptionRecord,
+  UserProfile,
+  UserRole,
+} from '../types/streamx';
+import { getLocalizedField } from '../utils/streamxLogic';
+
+type AdminTab =
+  | 'overview'
+  | 'channels'
+  | 'titles'
+  | 'taxonomy'
+  | 'plans'
+  | 'codes'
+  | 'users'
+  | 'audit';
+
+interface PaymentEntry {
+  id: string;
+  userId: string;
+  planId: string;
+  provider: string;
+  status: string;
+  amount: number;
+  currency: string;
+  createdAt: number;
+}
+
+export function AdminConsole({ onExitAdmin }: { onExitAdmin: () => void }) {
+  const { lang, t, user, profile, isAdmin, catalog, refreshCatalog } = useApp();
+
+  const [tab, setTab] = useState<AdminTab>('overview');
+  const [loading, setLoading] = useState(false);
+  const [statusMessage, setStatusMessage] = useState<string | null>(null);
+
+  const [users, setUsers] = useState<UserProfile[]>([]);
+  const [codes, setCodes] = useState<ActivationCodeRecord[]>([]);
+  const [subscriptions, setSubscriptions] = useState<SubscriptionRecord[]>([]);
+  const [payments, setPayments] = useState<PaymentEntry[]>([]);
+  const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
+  const [mediaSources, setMediaSources] = useState<MediaSource[]>([]);
+
+  const perms = new Set(profile?.permissions || []);
+
+  const [newChannel, setNewChannel] = useState({
+    nameAr: '',
+    nameEn: '',
+    nameTr: '',
+    countryId: 'tr',
+    categoryId: 'news',
+    streamType: 'hls' as 'hls' | 'dash',
+    channelNumber: 110,
+    licenseHolder: '',
+    streamUrl: '',
+    isFreePreview: false,
+  });
+
+  const [newTitle, setNewTitle] = useState({
+    kind: 'movie' as 'movie' | 'series',
+    titleAr: '',
+    titleEn: '',
+    titleTr: '',
+    synopsisEn: '',
+    releaseYear: 2026,
+    durationMinutes: 95,
+    countryId: 'tr',
+    streamType: 'hls' as 'hls' | 'dash',
+    licenseHolder: '',
+    streamUrl: '',
+    isFreePreview: false,
+  });
+
+  const [newCountry, setNewCountry] = useState({ id: '', code: '', nameAr: '', nameEn: '', nameTr: '' });
+  const [newCategory, setNewCategory] = useState({
+    id: '',
+    nameAr: '',
+    nameEn: '',
+    nameTr: '',
+    kind: 'all' as 'live' | 'movie' | 'series' | 'all',
+  });
+
+  const [newPlan, setNewPlan] = useState({
+    nameAr: '',
+    nameEn: '',
+    nameTr: '',
+    billingCycle: 'monthly' as 'monthly' | 'quarterly' | 'annual',
+    priceUsd: 9.99,
+    priceTry: 299,
+    maxDevices: 3,
+    maxQuality: '4K' as 'HD' | '4K',
+  });
+
+  const [codeForm, setCodeForm] = useState({
+    planId: 'plan_cinema_4k_monthly',
+    durationDays: 30,
+  });
+  const [lastPlainCode, setLastPlainCode] = useState<string | null>(null);
+
+  const loadDashboard = useCallback(async () => {
+    if (!isAdmin) return;
+    setLoading(true);
+    try {
+      const res = await apiFetch('/api/v1/admin/dashboard');
+      if (!res.ok) {
+        const errBody = (await res.json()) as { error?: string };
+        throw new Error(errBody.error || 'FORBIDDEN');
+      }
+      const data = (await res.json()) as {
+        users: UserProfile[];
+        codes: ActivationCodeRecord[];
+        subscriptions: SubscriptionRecord[];
+        payments: PaymentEntry[];
+        auditLogs: AuditLogEntry[];
+        mediaSources: MediaSource[];
+      };
+      setUsers(data.users || []);
+      setCodes(data.codes || []);
+      setSubscriptions(data.subscriptions || []);
+      setPayments(data.payments || []);
+      setAuditLogs(data.auditLogs || []);
+      setMediaSources(data.mediaSources || []);
+    } catch (err) {
+      setStatusMessage(err instanceof Error ? err.message : 'Failed to load admin data');
+    } finally {
+      setLoading(false);
+    }
+  }, [isAdmin]);
+
+  useEffect(() => {
+    void loadDashboard();
+  }, [loadDashboard]);
+
+  if (!user || !isAdmin) {
+    return (
+      <main className="min-h-screen bg-[#07080A] text-[#F4F5F7] flex items-center justify-center p-6">
+        <div className="max-w-md w-full bg-[#101216] border border-white/10 rounded-2xl p-8 text-center space-y-4">
+          <ShieldAlert className="w-10 h-10 text-[#E5A93B] mx-auto" aria-hidden="true" />
+          <h1 className="text-xl font-bold">{t.admin.restrictedTitle}</h1>
+          <p className="text-sm text-[#9AA2B1]">{t.admin.restrictedBody}</p>
+          <button
+            type="button"
+            onClick={onExitAdmin}
+            className="px-5 py-2.5 bg-[#E5A93B] text-[#07080A] text-sm font-bold rounded-lg hover:bg-[#F0B94E] cursor-pointer"
+          >
+            {t.admin.backHome}
+          </button>
+        </div>
+      </main>
+    );
+  }
+
+  const handleCreateChannel = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const res = await apiFetch('/api/v1/admin/channels', {
+      method: 'POST',
+      body: JSON.stringify(newChannel),
+    });
+    if (res.ok) {
+      setNewChannel((p) => ({ ...p, nameAr: '', nameEn: '', nameTr: '', streamUrl: '' }));
+      await Promise.all([refreshCatalog(), loadDashboard()]);
+      setStatusMessage(`Saved channel ${newChannel.nameEn}`);
+    }
+  };
+
+  const handleDeleteChannel = async (id: string) => {
+    const res = await apiFetch(`/api/v1/admin/channels/${encodeURIComponent(id)}`, { method: 'DELETE' });
+    if (res.ok) {
+      await Promise.all([refreshCatalog(), loadDashboard()]);
+    }
+  };
+
+  const handleCreateTitle = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const res = await apiFetch('/api/v1/admin/titles', {
+      method: 'POST',
+      body: JSON.stringify(newTitle),
+    });
+    if (res.ok) {
+      setNewTitle((p) => ({ ...p, titleAr: '', titleEn: '', titleTr: '', streamUrl: '' }));
+      await Promise.all([refreshCatalog(), loadDashboard()]);
+      setStatusMessage(`Saved ${newTitle.kind}: ${newTitle.titleEn}`);
+    }
+  };
+
+  const handleDeleteTitle = async (id: string) => {
+    const res = await apiFetch(`/api/v1/admin/titles/${encodeURIComponent(id)}`, { method: 'DELETE' });
+    if (res.ok) {
+      await Promise.all([refreshCatalog(), loadDashboard()]);
+    }
+  };
+
+  const handleCreateCountry = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const res = await apiFetch('/api/v1/admin/countries', {
+      method: 'POST',
+      body: JSON.stringify(newCountry),
+    });
+    if (res.ok) {
+      setNewCountry({ id: '', code: '', nameAr: '', nameEn: '', nameTr: '' });
+      await refreshCatalog();
+    }
+  };
+
+  const handleCreateCategory = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const res = await apiFetch('/api/v1/admin/categories', {
+      method: 'POST',
+      body: JSON.stringify(newCategory),
+    });
+    if (res.ok) {
+      setNewCategory({ id: '', nameAr: '', nameEn: '', nameTr: '', kind: 'all' });
+      await refreshCatalog();
+    }
+  };
+
+  const handleCreatePlan = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const res = await apiFetch('/api/v1/admin/plans', {
+      method: 'POST',
+      body: JSON.stringify(newPlan),
+    });
+    if (res.ok) {
+      setNewPlan((p) => ({ ...p, nameAr: '', nameEn: '', nameTr: '' }));
+      await refreshCatalog();
+    }
+  };
+
+  const handleGenerateCode = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const res = await apiFetch('/api/v1/admin/codes', {
+      method: 'POST',
+      body: JSON.stringify(codeForm),
+    });
+    if (res.ok) {
+      const data = (await res.json()) as { plainCode: string };
+      setLastPlainCode(data.plainCode);
+      await loadDashboard();
+    }
+  };
+
+  const handleRevokeCode = async (codeHash: string) => {
+    const res = await apiFetch(`/api/v1/admin/codes/${encodeURIComponent(codeHash)}/revoke`, {
+      method: 'POST',
+    });
+    if (res.ok) await loadDashboard();
+  };
+
+  const handleUpdateUserAccess = async (
+    targetUserId: string,
+    patch: { role?: UserRole; status?: 'active' | 'suspended'; grantDays?: number; planId?: string },
+  ) => {
+    const res = await apiFetch(`/api/v1/admin/users/${encodeURIComponent(targetUserId)}/access`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    });
+    if (res.ok) await loadDashboard();
+  };
+
+  const handleSendNotification = async (targetUserId: string) => {
+    const res = await apiFetch('/api/v1/admin/notifications', {
+      method: 'POST',
+      body: JSON.stringify({
+        userId: targetUserId,
+        titleAr: 'تحديث من إدارة StreamX',
+        titleEn: 'StreamX Account Update',
+        titleTr: 'StreamX Hesap Güncellemesi',
+        bodyAr: 'تم تحديث صلاحيات حسابك وبث المحتوى المميز.',
+        bodyEn: 'Your StreamX account permissions have been updated.',
+        bodyTr: 'StreamX hesap izinleriniz güncellendi.',
+        kind: 'billing',
+      }),
+    });
+    if (res.ok) setStatusMessage('Notification delivered.');
+  };
+
+  const navTabs: {
+    id: AdminTab;
+    label: string;
+    icon: React.ComponentType<{ className?: string }>;
+    show: boolean;
+  }[] = [
+    { id: 'overview', label: t.admin.tabs.overview, icon: LayoutDashboard, show: true },
+    { id: 'channels', label: t.admin.tabs.channels, icon: Radio, show: perms.has('catalog:write') },
+    { id: 'titles', label: t.admin.tabs.titles, icon: Film, show: perms.has('catalog:write') },
+    { id: 'taxonomy', label: t.admin.tabs.taxonomy, icon: Globe, show: perms.has('catalog:write') },
+    {
+      id: 'plans',
+      label: t.admin.tabs.plans,
+      icon: Database,
+      show: perms.has('plans:write') || perms.has('payments:read') || perms.has('subscriptions:manage'),
+    },
+    { id: 'codes', label: t.admin.tabs.codes, icon: KeyRound, show: perms.has('codes:manage') },
+    { id: 'users', label: t.admin.tabs.users, icon: Users, show: perms.has('users:read') },
+    { id: 'audit', label: t.admin.tabs.audit, icon: ShieldAlert, show: perms.has('audit:read') },
+  ];
+
+  const visibleTabs = navTabs.filter((n) => n.show);
+  const activeSubscribersCount = users.filter((u) => u.subscriptionStatus === 'active').length;
+
+  return (
+    <div className="min-h-screen bg-[#07080A] text-[#F4F5F7] flex flex-col lg:flex-row">
+      <aside className="w-full lg:w-64 bg-[#101216] border-b lg:border-b-0 ltr:lg:border-r rtl:lg:border-l border-white/[0.08] p-5 flex flex-col justify-between gap-6 shrink-0">
+        <div className="space-y-6">
+          <div className="flex items-center justify-between">
+            <div>
+              <span className="font-display text-lg font-bold text-[#F4F5F7] block">
+                {t.admin.title}
+              </span>
+              <span className="text-[11px] font-mono-tabular uppercase text-[#E5A93B]">
+                {profile?.role}
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={onExitAdmin}
+              aria-label={t.admin.backHome}
+              className="p-2 rounded-lg bg-[#171A21] border border-white/10 text-[#9AA2B1] hover:text-[#F4F5F7] cursor-pointer"
+            >
+              <ArrowLeft className="w-4 h-4" aria-hidden="true" />
+            </button>
+          </div>
+
+          <nav className="flex lg:flex-col gap-1.5 overflow-x-auto sx-scrollbar-hide" aria-label="Admin sections">
+            {visibleTabs.map((item) => {
+              const Icon = item.icon;
+              const active = tab === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => setTab(item.id)}
+                  className={`flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    active
+                      ? 'bg-[#E5A93B] text-[#07080A] font-semibold'
+                      : 'text-[#9AA2B1] hover:text-[#F4F5F7] hover:bg-[#171A21]'
+                  }`}
+                >
+                  <Icon className="w-4 h-4 shrink-0" aria-hidden="true" />
+                  <span>{item.label}</span>
+                </button>
+              );
+            })}
+          </nav>
+        </div>
+
+        <div className="text-xs text-[#9AA2B1] border-t border-white/[0.08] pt-4 truncate">
+          {user.email}
+        </div>
+      </aside>
+
+      <main className="flex-1 p-5 sm:p-8 max-w-6xl space-y-6 overflow-x-hidden">
+        <div className="flex flex-wrap items-center justify-between gap-4 border-b border-white/[0.08] pb-4">
+          <h1 className="font-display text-2xl font-bold text-[#F4F5F7]">
+            {visibleTabs.find((n) => n.id === tab)?.label}
+          </h1>
+        </div>
+
+        {statusMessage && (
+          <div className="p-3 rounded-lg bg-[#171A21] border border-emerald-500/40 text-sm text-emerald-300 flex items-center gap-2">
+            <Check className="w-4 h-4" aria-hidden="true" />
+            <span>{statusMessage}</span>
+          </div>
+        )}
+
+        {loading && <p className="text-sm text-[#9AA2B1]">Loading administrative records...</p>}
+
+        {tab === 'overview' && (
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+            {[
+              { label: 'Registered Users', val: users.length },
+              { label: 'Active Subscribers', val: activeSubscribersCount },
+              { label: 'Live Channels', val: catalog.channels.length },
+              { label: 'Movies & Series', val: catalog.titles.length },
+              { label: 'Protected Stream Sources', val: mediaSources.length },
+              { label: 'Activation Vouchers', val: codes.length },
+              { label: 'Verified Payments', val: payments.length },
+              { label: 'Audit Events', val: auditLogs.length },
+            ].map((stat) => (
+              <div
+                key={stat.label}
+                className="bg-[#101216] border border-white/[0.08] rounded-xl p-4 space-y-1"
+              >
+                <div className="text-xs text-[#9AA2B1]">{stat.label}</div>
+                <div className="text-2xl font-bold font-mono-tabular text-[#F4F5F7]">{stat.val}</div>
+              </div>
+            ))}
+          </div>
+        )}
+
+        {tab === 'channels' && (
+          <div className="space-y-6">
+            <form
+              onSubmit={handleCreateChannel}
+              className="bg-[#101216] border border-white/[0.08] rounded-xl p-5 grid sm:grid-cols-2 lg:grid-cols-3 gap-4"
+            >
+              <input
+                type="text"
+                required
+                placeholder="Name (Arabic)"
+                value={newChannel.nameAr}
+                onChange={(e) => setNewChannel((p) => ({ ...p, nameAr: e.target.value }))}
+                className="bg-[#07080A] border border-white/10 rounded-lg px-3 py-2 text-sm"
+              />
+              <input
+                type="text"
+                required
+                placeholder="Name (English)"
+                value={newChannel.nameEn}
+                onChange={(e) => setNewChannel((p) => ({ ...p, nameEn: e.target.value }))}
+                className="bg-[#07080A] border border-white/10 rounded-lg px-3 py-2 text-sm"
+              />
+              <input
+                type="text"
+                required
+                placeholder="Name (Turkish)"
+                value={newChannel.nameTr}
+                onChange={(e) => setNewChannel((p) => ({ ...p, nameTr: e.target.value }))}
+                className="bg-[#07080A] border border-white/10 rounded-lg px-3 py-2 text-sm"
+              />
+              <input
+                type="text"
+                required
+                placeholder="Rights / License Holder"
+                value={newChannel.licenseHolder}
+                onChange={(e) => setNewChannel((p) => ({ ...p, licenseHolder: e.target.value }))}
+                className="bg-[#07080A] border border-white/10 rounded-lg px-3 py-2 text-sm"
+              />
+              <input
+                type="url"
+                placeholder="Protected Stream URL (https://...m3u8 or .mpd)"
+                value={newChannel.streamUrl}
+                onChange={(e) => setNewChannel((p) => ({ ...p, streamUrl: e.target.value }))}
+                className="bg-[#07080A] border border-white/10 rounded-lg px-3 py-2 text-sm"
+              />
+              <div className="flex gap-2">
+                <select
+                  value={newChannel.countryId}
+                  onChange={(e) => setNewChannel((p) => ({ ...p, countryId: e.target.value }))}
+                  className="flex-1 bg-[#07080A] border border-white/10 rounded-lg px-3 py-2 text-sm"
+                >
+                  {catalog.countries.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.nameEn}
+                    </option>
+                  ))}
+                </select>
+                <select
+                  value={newChannel.streamType}
+                  onChange={(e) =>
+                    setNewChannel((p) => ({ ...p, streamType: e.target.value as 'hls' | 'dash' }))
+                  }
+                  className="bg-[#07080A] border border-white/10 rounded-lg px-3 py-2 text-sm"
+                >
+                  <option value="hls">HLS</option>
+                  <option value="dash">DASH</option>
+                </select>
+              </div>
+              <label className="flex items-center gap-2 text-xs text-[#9AA2B1]">
+                <input
+                  type="checkbox"
+                  checked={newChannel.isFreePreview}
+                  onChange={(e) => setNewChannel((p) => ({ ...p, isFreePreview: e.target.checked }))}
+                />
+                <span>Free Preview Stream</span>
+              </label>
+              <button
+                type="submit"
+                className="inline-flex items-center justify-center gap-1.5 px-4 py-2 bg-[#E5A93B] text-[#07080A] text-sm font-bold rounded-lg hover:bg-[#F0B94E] cursor-pointer"
+              >
+                <Plus className="w-4 h-4" aria-hidden="true" />
+                <span>Save Channel</span>
+              </button>
+            </form>
+
+            <div className="bg-[#101216] border border-white/[0.08] rounded-xl divide-y divide-white/[0.07]">
+              {catalog.channels.map((ch) => (
+                <div key={ch.id} className="p-4 flex items-center justify-between gap-4">
+                  <div>
+                    <div className="text-sm font-semibold text-[#F4F5F7]">
+                      CH {ch.channelNumber} ·{' '}
+                      {getLocalizedField(ch as unknown as Record<string, unknown>, 'name', lang)}
+                    </div>
+                    <div className="text-xs text-[#9AA2B1]">
+                      {ch.streamType.toUpperCase()} · {ch.licenseHolder}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void handleDeleteChannel(ch.id)}
+                    aria-label={`Delete ${ch.nameEn}`}
+                    className="p-2 text-rose-400 hover:bg-rose-500/10 rounded-lg cursor-pointer"
+                  >
+                    <Trash2 className="w-4 h-4" aria-hidden="true" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {tab === 'titles' && (
+          <div className="space-y-6">
+            <form
+              onSubmit={handleCreateTitle}
+              className="bg-[#101216] border border-white/[0.08] rounded-xl p-5 grid sm:grid-cols-2 lg:grid-cols-3 gap-4"
+            >
+              <select
+                value={newTitle.kind}
+                onChange={(e) => setNewTitle((p) => ({ ...p, kind: e.target.value as 'movie' | 'series' }))}
+                className="bg-[#07080A] border border-white/10 rounded-lg px-3 py-2 text-sm"
+              >
+                <option value="movie">Movie</option>
+                <option value="series">Series</option>
+              </select>
+              <input
+                type="text"
+                required
+                placeholder="Title (Arabic)"
+                value={newTitle.titleAr}
+                onChange={(e) => setNewTitle((p) => ({ ...p, titleAr: e.target.value }))}
+                className="bg-[#07080A] border border-white/10 rounded-lg px-3 py-2 text-sm"
+              />
+              <input
+                type="text"
+                required
+                placeholder="Title (English)"
+                value={newTitle.titleEn}
+                onChange={(e) => setNewTitle((p) => ({ ...p, titleEn: e.target.value }))}
+                className="bg-[#07080A] border border-white/10 rounded-lg px-3 py-2 text-sm"
+              />
+              <input
+                type="text"
+                required
+                placeholder="Title (Turkish)"
+                value={newTitle.titleTr}
+                onChange={(e) => setNewTitle((p) => ({ ...p, titleTr: e.target.value }))}
+                className="bg-[#07080A] border border-white/10 rounded-lg px-3 py-2 text-sm"
+              />
+              <input
+                type="text"
+                required
+                placeholder="License Holder"
+                value={newTitle.licenseHolder}
+                onChange={(e) => setNewTitle((p) => ({ ...p, licenseHolder: e.target.value }))}
+                className="bg-[#07080A] border border-white/10 rounded-lg px-3 py-2 text-sm"
+              />
+              <input
+                type="url"
+                placeholder="Protected Stream URL (https://...)"
+                value={newTitle.streamUrl}
+                onChange={(e) => setNewTitle((p) => ({ ...p, streamUrl: e.target.value }))}
+                className="bg-[#07080A] border border-white/10 rounded-lg px-3 py-2 text-sm"
+              />
+              <button
+                type="submit"
+                className="inline-flex items-center justify-center gap-1.5 px-4 py-2 bg-[#E5A93B] text-[#07080A] text-sm font-bold rounded-lg hover:bg-[#F0B94E] cursor-pointer"
+              >
+                <Plus className="w-4 h-4" aria-hidden="true" />
+                <span>Save Title</span>
+              </button>
+            </form>
+
+            <div className="bg-[#101216] border border-white/[0.08] rounded-xl divide-y divide-white/[0.07]">
+              {catalog.titles.map((title) => (
+                <div key={title.id} className="p-4 flex items-center justify-between gap-4">
+                  <div>
+                    <div className="text-sm font-semibold text-[#F4F5F7]">
+                      {getLocalizedField(title as unknown as Record<string, unknown>, 'title', lang)}
+                    </div>
+                    <div className="text-xs text-[#9AA2B1]">
+                      {title.kind.toUpperCase()} · {title.releaseYear} · {title.licenseHolder}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void handleDeleteTitle(title.id)}
+                    aria-label={`Delete ${title.titleEn}`}
+                    className="p-2 text-rose-400 hover:bg-rose-500/10 rounded-lg cursor-pointer"
+                  >
+                    <Trash2 className="w-4 h-4" aria-hidden="true" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {tab === 'taxonomy' && (
+          <div className="grid md:grid-cols-2 gap-6">
+            <form
+              onSubmit={handleCreateCountry}
+              className="bg-[#101216] border border-white/[0.08] rounded-xl p-5 space-y-3"
+            >
+              <h2 className="text-base font-bold">Add Country</h2>
+              <input
+                type="text"
+                required
+                placeholder="ID (e.g. qa)"
+                value={newCountry.id}
+                onChange={(e) => setNewCountry((p) => ({ ...p, id: e.target.value }))}
+                className="w-full bg-[#07080A] border border-white/10 rounded-lg px-3 py-2 text-sm"
+              />
+              <input
+                type="text"
+                required
+                placeholder="ISO Code (e.g. QA)"
+                value={newCountry.code}
+                onChange={(e) => setNewCountry((p) => ({ ...p, code: e.target.value }))}
+                className="w-full bg-[#07080A] border border-white/10 rounded-lg px-3 py-2 text-sm"
+              />
+              <input
+                type="text"
+                required
+                placeholder="Arabic Name"
+                value={newCountry.nameAr}
+                onChange={(e) => setNewCountry((p) => ({ ...p, nameAr: e.target.value }))}
+                className="w-full bg-[#07080A] border border-white/10 rounded-lg px-3 py-2 text-sm"
+              />
+              <input
+                type="text"
+                required
+                placeholder="English Name"
+                value={newCountry.nameEn}
+                onChange={(e) => setNewCountry((p) => ({ ...p, nameEn: e.target.value }))}
+                className="w-full bg-[#07080A] border border-white/10 rounded-lg px-3 py-2 text-sm"
+              />
+              <input
+                type="text"
+                required
+                placeholder="Turkish Name"
+                value={newCountry.nameTr}
+                onChange={(e) => setNewCountry((p) => ({ ...p, nameTr: e.target.value }))}
+                className="w-full bg-[#07080A] border border-white/10 rounded-lg px-3 py-2 text-sm"
+              />
+              <button
+                type="submit"
+                className="px-4 py-2 bg-[#E5A93B] text-[#07080A] text-sm font-bold rounded-lg cursor-pointer"
+              >
+                Save Country
+              </button>
+            </form>
+
+            <form
+              onSubmit={handleCreateCategory}
+              className="bg-[#101216] border border-white/[0.08] rounded-xl p-5 space-y-3"
+            >
+              <h2 className="text-base font-bold">Add Category</h2>
+              <input
+                type="text"
+                required
+                placeholder="Slug (e.g. sci-fi)"
+                value={newCategory.id}
+                onChange={(e) => setNewCategory((p) => ({ ...p, id: e.target.value }))}
+                className="w-full bg-[#07080A] border border-white/10 rounded-lg px-3 py-2 text-sm"
+              />
+              <input
+                type="text"
+                required
+                placeholder="Arabic Name"
+                value={newCategory.nameAr}
+                onChange={(e) => setNewCategory((p) => ({ ...p, nameAr: e.target.value }))}
+                className="w-full bg-[#07080A] border border-white/10 rounded-lg px-3 py-2 text-sm"
+              />
+              <input
+                type="text"
+                required
+                placeholder="English Name"
+                value={newCategory.nameEn}
+                onChange={(e) => setNewCategory((p) => ({ ...p, nameEn: e.target.value }))}
+                className="w-full bg-[#07080A] border border-white/10 rounded-lg px-3 py-2 text-sm"
+              />
+              <input
+                type="text"
+                required
+                placeholder="Turkish Name"
+                value={newCategory.nameTr}
+                onChange={(e) => setNewCategory((p) => ({ ...p, nameTr: e.target.value }))}
+                className="w-full bg-[#07080A] border border-white/10 rounded-lg px-3 py-2 text-sm"
+              />
+              <select
+                value={newCategory.kind}
+                onChange={(e) =>
+                  setNewCategory((p) => ({
+                    ...p,
+                    kind: e.target.value as 'live' | 'movie' | 'series' | 'all',
+                  }))
+                }
+                className="w-full bg-[#07080A] border border-white/10 rounded-lg px-3 py-2 text-sm"
+              >
+                <option value="all">All</option>
+                <option value="live">Live TV</option>
+                <option value="movie">Movies</option>
+                <option value="series">Series</option>
+              </select>
+              <button
+                type="submit"
+                className="px-4 py-2 bg-[#E5A93B] text-[#07080A] text-sm font-bold rounded-lg cursor-pointer"
+              >
+                Save Category
+              </button>
+            </form>
+          </div>
+        )}
+
+        {tab === 'plans' && (
+          <div className="space-y-6">
+            {perms.has('plans:write') && (
+              <form
+                onSubmit={handleCreatePlan}
+                className="bg-[#101216] border border-white/[0.08] rounded-xl p-5 grid sm:grid-cols-3 gap-4"
+              >
+                <input
+                  type="text"
+                  required
+                  placeholder="Plan Name (AR)"
+                  value={newPlan.nameAr}
+                  onChange={(e) => setNewPlan((p) => ({ ...p, nameAr: e.target.value }))}
+                  className="bg-[#07080A] border border-white/10 rounded-lg px-3 py-2 text-sm"
+                />
+                <input
+                  type="text"
+                  required
+                  placeholder="Plan Name (EN)"
+                  value={newPlan.nameEn}
+                  onChange={(e) => setNewPlan((p) => ({ ...p, nameEn: e.target.value }))}
+                  className="bg-[#07080A] border border-white/10 rounded-lg px-3 py-2 text-sm"
+                />
+                <input
+                  type="text"
+                  required
+                  placeholder="Plan Name (TR)"
+                  value={newPlan.nameTr}
+                  onChange={(e) => setNewPlan((p) => ({ ...p, nameTr: e.target.value }))}
+                  className="bg-[#07080A] border border-white/10 rounded-lg px-3 py-2 text-sm"
+                />
+                <select
+                  value={newPlan.billingCycle}
+                  onChange={(e) =>
+                    setNewPlan((p) => ({
+                      ...p,
+                      billingCycle: e.target.value as 'monthly' | 'quarterly' | 'annual',
+                    }))
+                  }
+                  className="bg-[#07080A] border border-white/10 rounded-lg px-3 py-2 text-sm"
+                >
+                  <option value="monthly">Monthly (30d)</option>
+                  <option value="quarterly">Quarterly (90d)</option>
+                  <option value="annual">Annual (365d)</option>
+                </select>
+                <input
+                  type="number"
+                  step="0.01"
+                  required
+                  placeholder="USD Price"
+                  value={newPlan.priceUsd}
+                  onChange={(e) => setNewPlan((p) => ({ ...p, priceUsd: Number(e.target.value) }))}
+                  className="bg-[#07080A] border border-white/10 rounded-lg px-3 py-2 text-sm font-mono-tabular"
+                />
+                <input
+                  type="number"
+                  required
+                  placeholder="TRY Price"
+                  value={newPlan.priceTry}
+                  onChange={(e) => setNewPlan((p) => ({ ...p, priceTry: Number(e.target.value) }))}
+                  className="bg-[#07080A] border border-white/10 rounded-lg px-3 py-2 text-sm font-mono-tabular"
+                />
+                <button
+                  type="submit"
+                  className="px-4 py-2 bg-[#E5A93B] text-[#07080A] text-sm font-bold rounded-lg cursor-pointer"
+                >
+                  Save Plan
+                </button>
+              </form>
+            )}
+
+            <div className="bg-[#101216] border border-white/[0.08] rounded-xl divide-y divide-white/[0.07]">
+              {subscriptions.length === 0 ? (
+                <div className="p-4 text-sm text-[#9AA2B1]">No subscription ledger entries yet.</div>
+              ) : (
+                subscriptions.map((sub) => (
+                  <div
+                    key={sub.id}
+                    className="p-4 flex items-center justify-between text-xs font-mono-tabular"
+                  >
+                    <span>
+                      {sub.uid} · {sub.planId}
+                    </span>
+                    <span>
+                      {sub.paymentProvider} · {sub.status}
+                    </span>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        )}
+
+        {tab === 'codes' && (
+          <div className="space-y-6">
+            <form
+              onSubmit={handleGenerateCode}
+              className="bg-[#101216] border border-white/[0.08] rounded-xl p-5 flex flex-wrap items-end gap-4"
+            >
+              <label className="space-y-1 text-xs text-[#9AA2B1]">
+                <span>Plan</span>
+                <select
+                  value={codeForm.planId}
+                  onChange={(e) => setCodeForm((p) => ({ ...p, planId: e.target.value }))}
+                  className="block bg-[#07080A] border border-white/10 rounded-lg px-3 py-2 text-sm text-[#F4F5F7]"
+                >
+                  {catalog.plans.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.nameEn}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="space-y-1 text-xs text-[#9AA2B1]">
+                <span>Duration (Days)</span>
+                <input
+                  type="number"
+                  min={1}
+                  max={730}
+                  value={codeForm.durationDays}
+                  onChange={(e) => setCodeForm((p) => ({ ...p, durationDays: Number(e.target.value) }))}
+                  className="block w-28 bg-[#07080A] border border-white/10 rounded-lg px-3 py-2 text-sm font-mono-tabular text-[#F4F5F7]"
+                />
+              </label>
+              <button
+                type="submit"
+                className="px-5 py-2 bg-[#E5A93B] text-[#07080A] text-sm font-bold rounded-lg hover:bg-[#F0B94E] cursor-pointer"
+              >
+                Generate Activation Code
+              </button>
+            </form>
+
+            {lastPlainCode && (
+              <div className="p-4 rounded-xl bg-[#171A21] border border-[#E5A93B] space-y-1">
+                <div className="text-xs text-[#E5A93B]">
+                  Copy this single-use code now (only SHA-256 hash is stored):
+                </div>
+                <div className="text-xl font-bold font-mono-tabular text-[#F4F5F7] select-all">
+                  {lastPlainCode}
+                </div>
+              </div>
+            )}
+
+            <div className="bg-[#101216] border border-white/[0.08] rounded-xl divide-y divide-white/[0.07]">
+              {codes.map((c) => (
+                <div
+                  key={c.codeHash}
+                  className="p-4 flex items-center justify-between gap-4 text-xs font-mono-tabular"
+                >
+                  <div>
+                    <div className="text-sm font-semibold text-[#F4F5F7]">{c.codePreview}</div>
+                    <div className="text-[#9AA2B1]">
+                      {c.planId} · {c.durationDays}d · {c.status}
+                    </div>
+                  </div>
+                  {c.status === 'active' && (
+                    <button
+                      type="button"
+                      onClick={() => void handleRevokeCode(c.codeHash)}
+                      className="px-3 py-1.5 text-rose-300 border border-rose-400/30 rounded-lg hover:bg-rose-500/10 cursor-pointer"
+                    >
+                      Revoke
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {tab === 'users' && (
+          <div className="bg-[#101216] border border-white/[0.08] rounded-xl divide-y divide-white/[0.07]">
+            {users.map((u) => (
+              <div key={u.uid} className="p-4 flex flex-wrap items-center justify-between gap-4">
+                <div className="space-y-0.5">
+                  <div className="text-sm font-semibold text-[#F4F5F7]">{u.email}</div>
+                  <div className="text-xs text-[#9AA2B1] font-mono-tabular">
+                    role: {u.role} · status: {u.subscriptionStatus} · devices: {u.maxDevices}
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  {perms.has('roles:manage') && (
+                    <select
+                      value={u.role}
+                      onChange={(e) =>
+                        void handleUpdateUserAccess(u.uid, { role: e.target.value as UserRole })
+                      }
+                      className="bg-[#07080A] border border-white/10 rounded-lg px-2.5 py-1.5 text-xs"
+                    >
+                      <option value="user">user</option>
+                      <option value="support">support</option>
+                      <option value="content_manager">content_manager</option>
+                      <option value="admin">admin</option>
+                      <option value="super_admin">super_admin</option>
+                    </select>
+                  )}
+                  {perms.has('subscriptions:manage') && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void handleUpdateUserAccess(u.uid, {
+                          grantDays: 30,
+                          planId: 'plan_cinema_4k_monthly',
+                        })
+                      }
+                      className="px-3 py-1.5 text-xs font-semibold bg-[#171A21] border border-white/10 rounded-lg hover:border-[#E5A93B] cursor-pointer"
+                    >
+                      +30d 4K Plan
+                    </button>
+                  )}
+                  {perms.has('notifications:send') && (
+                    <button
+                      type="button"
+                      onClick={() => void handleSendNotification(u.uid)}
+                      className="px-3 py-1.5 text-xs text-[#E5A93B] bg-[#171A21] border border-white/10 rounded-lg cursor-pointer"
+                    >
+                      Notify
+                    </button>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+
+        {tab === 'audit' && (
+          <div className="bg-[#101216] border border-white/[0.08] rounded-xl divide-y divide-white/[0.07]">
+            {auditLogs.length === 0 ? (
+              <div className="p-4 text-sm text-[#9AA2B1]">No audit events logged yet.</div>
+            ) : (
+              auditLogs.map((log) => (
+                <div key={log.id} className="p-4 flex flex-wrap items-center justify-between gap-3 text-xs">
+                  <div className="space-y-0.5">
+                    <div className="font-mono-tabular font-semibold text-[#F4F5F7]">
+                      {log.action} · {log.targetType}/{log.targetId}
+                    </div>
+                    <div className="text-[#9AA2B1]">{log.details}</div>
+                  </div>
+                  <div className="text-[#9AA2B1] font-mono-tabular">{log.actorEmail}</div>
+                </div>
+              ))
+            )}
+          </div>
+        )}
+      </main>
+    </div>
+  );
+}

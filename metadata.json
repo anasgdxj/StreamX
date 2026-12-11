@@ -1,0 +1,6 @@
+{
+  "name": "StreamX",
+  "description": "StreamX — Global Live TV, Movies & Series Streaming Platform",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
