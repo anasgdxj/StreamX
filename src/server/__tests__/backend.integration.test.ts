@@ -5,6 +5,7 @@ import test, { after, before, beforeEach } from 'node:test';
 import { dbQuery, ensureDbReady, resetTestDatabase } from '../../db/database.ts';
 import { createApiApp } from '../../../server.ts';
 import { resetAllRateLimiters } from '../middleware/security.ts';
+import { setAuthEmailTransportForTests } from '../services/emailService.ts';
 import {
   setPaymentProviderForTests,
   type CheckoutSessionRequest,
@@ -91,6 +92,68 @@ beforeEach(async () => {
 after(async () => {
   await closeServer();
   await resetTestDatabase();
+});
+
+test('Auth email delivery: verification and password reset codes are sent through the configured transport', async () => {
+  const delivered: Array<{ to: string; subject: string; text: string }> = [];
+  setAuthEmailTransportForTests(async (message) => {
+    delivered.push(message);
+  });
+
+  try {
+    const reg = await api('POST', '/api/v1/auth/register', {
+      body: {
+        email: 'mailbox@streamx.test',
+        password: 'MailboxPass!2026',
+        displayName: 'Mailbox User',
+        preferredLang: 'en',
+      },
+    });
+    assert.equal(reg.status, 201);
+    assert.equal(reg.json.emailSent, true);
+    assert.equal(delivered.length, 1);
+    assert.match(delivered[0].subject, /Verify your email/);
+    assert.match(delivered[0].text, /24 hours/);
+
+    const verifyToken = String(reg.json.devVerificationToken || '');
+    assert.ok(verifyToken.length >= 16);
+    const verify = await api('POST', '/api/v1/auth/verify-email', { body: { token: verifyToken } });
+    assert.equal(verify.status, 200);
+
+    const forgot = await api('POST', '/api/v1/auth/forgot-password', {
+      body: { email: 'mailbox@streamx.test' },
+    });
+    assert.equal(forgot.status, 200);
+    assert.equal(delivered.length, 2);
+    assert.match(delivered[1].subject, /Reset your password/);
+    assert.match(delivered[1].text, /20 minutes/);
+
+    const resetToken = String(forgot.json.devResetToken || '');
+    assert.ok(resetToken.length >= 16);
+    const reset = await api('POST', '/api/v1/auth/reset-password', {
+      body: { token: resetToken, newPassword: 'MailboxPass!2027' },
+    });
+    assert.equal(reset.status, 200);
+  } finally {
+    setAuthEmailTransportForTests(null);
+  }
+});
+
+test('Auth: unverified accounts cannot create sessions', async () => {
+  const reg = await api('POST', '/api/v1/auth/register', {
+    body: {
+      email: 'unverified@streamx.test',
+      password: 'UnverifiedPass!2026',
+      displayName: 'Unverified User',
+      preferredLang: 'en',
+    },
+  });
+  assert.equal(reg.status, 201);
+  const login = await api('POST', '/api/v1/auth/login', {
+    body: { email: 'unverified@streamx.test', password: 'UnverifiedPass!2026' },
+  });
+  assert.equal(login.status, 403);
+  assert.equal(login.json.error, 'EMAIL_NOT_VERIFIED');
 });
 
 test('Auth: registration, email verification, 5-attempt brute-force lockout, and password reset revoking sessions', async () => {
