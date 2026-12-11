@@ -1,18 +1,28 @@
-import { useEffect, useState } from 'react';
-import { AccountAndPlansView } from './components/AccountAndPlansView';
-import { AdminConsole } from './components/AdminConsole';
-import { AdminDemoConsole } from './components/AdminDemoConsole';
+import { lazy, Suspense, useEffect, useState } from 'react';
 import { AuthModal } from './components/AuthModal';
-import { CatalogBrowser } from './components/CatalogBrowser';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { Navbar, type AppSection } from './components/Navbar';
 import { LegalInfoPage, type LegalPageKind } from './components/LegalInfoPage';
-import { TitleDetailView } from './components/TitleDetailView';
-import { VideoPlayerModal, type PlayableSelection } from './components/VideoPlayerModal';
+import type { PlayableSelection } from './components/VideoPlayerModal';
 import { AppProvider, useApp } from './context/AppContext';
 import type { Title } from './types/streamx';
 
 const ADMIN_DEMO_ENABLED = import.meta.env.MODE === 'development' && import.meta.env.VITE_STREAMX_DEMO_ADMIN === 'true';
+const AccountAndPlansView = lazy(() => import('./components/AccountAndPlansView').then((module) => ({ default: module.AccountAndPlansView })));
+const AdminConsole = lazy(() => import('./components/AdminConsole').then((module) => ({ default: module.AdminConsole })));
+const AdminDemoConsole = lazy(() => import('./components/AdminDemoConsole').then((module) => ({ default: module.AdminDemoConsole })));
+const CatalogBrowser = lazy(() => import('./components/CatalogBrowser').then((module) => ({ default: module.CatalogBrowser })));
+const TitleDetailView = lazy(() => import('./components/TitleDetailView').then((module) => ({ default: module.TitleDetailView })));
+const VideoPlayerModal = lazy(() => import('./components/VideoPlayerModal').then((module) => ({ default: module.VideoPlayerModal })));
+
+function RouteFallback() {
+  return (
+    <div className="flex min-h-[45vh] items-center justify-center bg-[#07080A] px-6 text-sm text-[#9AA2B1]" role="status" aria-live="polite">
+      StreamX
+    </div>
+  );
+}
+
 
 function StreamXWorkspace() {
   const { catalog, t, lang } = useApp();
@@ -66,11 +76,11 @@ function StreamXWorkspace() {
   };
 
   if (isAdminRoute) {
-    return <AdminConsole onExitAdmin={exitAdmin} />;
+    return <Suspense fallback={<RouteFallback />}><AdminConsole onExitAdmin={exitAdmin} /></Suspense>;
   }
 
   if (isAdminDemoRoute && ADMIN_DEMO_ENABLED) {
-    return <AdminDemoConsole onExit={exitAdminDemo} />;
+    return <Suspense fallback={<RouteFallback />}><AdminDemoConsole onExit={exitAdminDemo} /></Suspense>;
   }
 
   const handleNavigate = (next: AppSection) => {
@@ -114,6 +124,7 @@ function StreamXWorkspace() {
       />
 
       <main className="flex-1">
+        <Suspense fallback={<RouteFallback />}>
         {legalPage ? (
           <LegalInfoPage page={legalPage} />
         ) : section === 'plans' || section === 'account' ? (
@@ -140,6 +151,7 @@ function StreamXWorkspace() {
             onClearSearch={() => setSearchQuery('')}
           />
         )}
+        </Suspense>
       </main>
 
       <footer className="border-t border-white/[0.08] py-8 px-4 sm:px-8 mb-14 md:mb-0">
@@ -162,12 +174,14 @@ function StreamXWorkspace() {
       </footer>
 
       {playerSelection && (
+        <Suspense fallback={null}>
         <VideoPlayerModal
           selection={playerSelection}
           onClose={() => setPlayerSelection(null)}
           onGoPlans={() => handleNavigate('plans')}
           onSwitchChannel={(nextCh) => setPlayerSelection({ type: 'channel', channel: nextCh })}
         />
+        </Suspense>
       )}
 
       <AuthModal />
