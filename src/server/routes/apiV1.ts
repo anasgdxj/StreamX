@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import { Router } from 'express';
 import { z } from 'zod';
 import { dbQuery, getDatabaseEngineLabel } from '../../db/database.ts';
@@ -812,13 +813,25 @@ export function createApiV1Router(): Router {
       }
 
       const expiresAt = Date.now() + 2 * 60 * 60 * 1000;
+      const sessionId = crypto.randomUUID();
+      const sessionUid = principal?.userId ?? 'preview_guest';
+      const isAdmin = Boolean(principal?.permissions.has('admin:access'));
       const playbackToken = signPlaybackSession({
-        uid: principal?.userId ?? 'preview_guest',
+        uid: sessionUid,
         targetType,
         targetId,
-        deviceId: deviceId || 'web',
+        deviceId,
         expiresAt,
+        sessionId,
       });
+
+      await dbQuery(
+        `INSERT INTO playback_sessions (
+           session_id, user_id, device_id, target_type, target_id,
+           is_free_preview, is_admin, expires_at
+         ) VALUES ($1, $2, $3, $4, $5, $6, $7, TO_TIMESTAMP($8 / 1000.0))`,
+        [sessionId, principal?.userId ?? null, deviceId, targetType, targetId, isFreePreview, isAdmin, expiresAt],
+      );
 
       const exoPlayerMedia: ExoPlayerMediaContract = {
         mediaId: targetId,
@@ -869,10 +882,95 @@ export function createApiV1Router(): Router {
       res.status(401).json({ valid: false, error: 'INVALID_OR_EXPIRED_PLAYBACK_TOKEN' });
       return;
     }
-    res.json({
-      valid: true,
-      ...verified,
-    });
+
+    try {
+      const sessionRes = await dbQuery<{
+        user_id: string | null;
+        device_id: string;
+        target_type: 'channel' | 'movie' | 'episode';
+        target_id: string;
+        is_free_preview: boolean;
+        is_admin: boolean;
+        expires_at: string;
+        revoked_at: string | null;
+      }>(
+        `SELECT user_id, device_id, target_type, target_id, is_free_preview, is_admin, expires_at, revoked_at
+         FROM playback_sessions
+         WHERE session_id = $1
+         LIMIT 1`,
+        [verified.sessionId],
+      );
+      const session = sessionRes.rows[0];
+      if (
+        !session ||
+        session.revoked_at ||
+        Date.parse(session.expires_at) <= Date.now() ||
+        session.device_id !== verified.deviceId ||
+        session.target_type !== verified.targetType ||
+        session.target_id !== verified.targetId ||
+        (session.user_id ?? 'preview_guest') !== verified.uid
+      ) {
+        res.status(401).json({ valid: false, error: 'PLAYBACK_SESSION_REVOKED_OR_EXPIRED' });
+        return;
+      }
+
+      if (session.user_id && !session.is_free_preview && !session.is_admin) {
+        const summary = await getActiveSubscriptionSummary(session.user_id);
+        if (summary.subscriptionStatus !== 'active') {
+          await dbQuery(
+            'UPDATE playback_sessions SET revoked_at = NOW() WHERE session_id = $1 AND revoked_at IS NULL',
+            [verified.sessionId],
+          );
+          res.status(403).json({ valid: false, error: 'SUBSCRIPTION_REQUIRED' });
+          return;
+        }
+        const deviceRes = await dbQuery<{ exists: boolean }>(
+          'SELECT EXISTS(SELECT 1 FROM user_devices WHERE user_id = $1 AND device_id = $2) AS exists',
+          [session.user_id, session.device_id],
+        );
+        if (!deviceRes.rows[0]?.exists) {
+          await dbQuery(
+            'UPDATE playback_sessions SET revoked_at = NOW() WHERE session_id = $1 AND revoked_at IS NULL',
+            [verified.sessionId],
+          );
+          res.status(403).json({ valid: false, error: 'DEVICE_NOT_REGISTERED' });
+          return;
+        }
+      }
+
+      await dbQuery(
+        'UPDATE playback_sessions SET last_verified_at = NOW() WHERE session_id = $1 AND revoked_at IS NULL',
+        [verified.sessionId],
+      );
+      res.json({
+        valid: true,
+        ...verified,
+      });
+    } catch (err) {
+      console.error('Playback token verification failed:', err);
+      res.status(503).json({ valid: false, error: 'PLAYBACK_SESSION_CHECK_UNAVAILABLE' });
+    }
+  });
+
+  router.post('/playback/revoke', async (req, res) => {
+    res.setHeader('Cache-Control', 'private, no-store, max-age=0');
+    const authHeader = typeof req.headers.authorization === 'string' ? req.headers.authorization : '';
+    const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    const verified = verifyPlaybackToken(token);
+    if (!verified) {
+      res.status(401).json({ revoked: false, error: 'INVALID_OR_EXPIRED_PLAYBACK_TOKEN' });
+      return;
+    }
+    try {
+      const result = await dbQuery(
+        'UPDATE playback_sessions SET revoked_at = NOW() WHERE session_id = $1 AND revoked_at IS NULL',
+        [verified.sessionId],
+      );
+      res.json({ revoked: result.rowCount > 0 });
+    } catch (err) {
+      console.error('Playback session revocation failed:', err);
+      res.status(503).json({ revoked: false, error: 'PLAYBACK_SESSION_REVOCATION_UNAVAILABLE' });
+    }
   });
 
   const { subRouter, paymentRouter } = createSubscriptionAndPaymentRouters();
