@@ -164,7 +164,7 @@ export function VideoPlayerModal({
   useEffect(() => {
     let active = true;
     if (selection.type === 'title' && selection.title.kind === 'series') {
-      void fetch(`/api/v1/titles/${encodeURIComponent(selection.title.id)}/episodes`)
+      void apiFetch(`/api/v1/titles/${encodeURIComponent(selection.title.id)}/episodes`)
         .then(async (res) => {
           if (!res.ok) return [];
           const payload = (await res.json()) as { episodes?: Episode[] };
