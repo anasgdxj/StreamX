@@ -144,6 +144,62 @@ test('Production configuration accepts valid Resend sender email addresses', () 
   }
 });
 
+test('Google-only production auth does not require a custom email sender', () => {
+  const keys = [
+    'NODE_ENV',
+    'PGSSL',
+    'SESSION_SIGNING_SECRET',
+    'PLAYBACK_SIGNING_SECRET',
+    'STREAMX_EMAIL_PASSWORD_AUTH_ENABLED',
+    'RESEND_API_KEY',
+    'STREAMX_EMAIL_FROM',
+    'STREAMX_SUPER_ADMIN_EMAIL',
+  ] as const;
+  const previous = new Map(keys.map((key) => [key, process.env[key]]));
+  try {
+    process.env.NODE_ENV = 'production';
+    process.env.PGSSL = 'true';
+    process.env.SESSION_SIGNING_SECRET = 's'.repeat(40);
+    process.env.PLAYBACK_SIGNING_SECRET = 'p'.repeat(40);
+    process.env.STREAMX_EMAIL_PASSWORD_AUTH_ENABLED = 'false';
+    process.env.STREAMX_SUPER_ADMIN_EMAIL = 'owner@example.com';
+    delete process.env.RESEND_API_KEY;
+    delete process.env.STREAMX_EMAIL_FROM;
+
+    assert.doesNotThrow(() => assertProductionConfiguration());
+    process.env.STREAMX_EMAIL_PASSWORD_AUTH_ENABLED = 'maybe';
+    assert.throws(() => assertProductionConfiguration(), /STREAMX_EMAIL_PASSWORD_AUTH_ENABLED/);
+  } finally {
+    for (const key of keys) {
+      const value = previous.get(key);
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+});
+
+test('Google-only auth mode blocks every email/password endpoint', async () => {
+  const previous = process.env.STREAMX_EMAIL_PASSWORD_AUTH_ENABLED;
+  process.env.STREAMX_EMAIL_PASSWORD_AUTH_ENABLED = 'false';
+  try {
+    for (const path of [
+      '/api/v1/auth/register',
+      '/api/v1/auth/login',
+      '/api/v1/auth/verify-email',
+      '/api/v1/auth/resend-verification',
+      '/api/v1/auth/forgot-password',
+      '/api/v1/auth/reset-password',
+    ]) {
+      const response = await api('POST', path, { body: {} });
+      assert.equal(response.status, 404, path);
+      assert.equal(response.json.error, 'EMAIL_PASSWORD_AUTH_DISABLED', path);
+    }
+  } finally {
+    if (previous === undefined) delete process.env.STREAMX_EMAIL_PASSWORD_AUTH_ENABLED;
+    else process.env.STREAMX_EMAIL_PASSWORD_AUTH_ENABLED = previous;
+  }
+});
+
 test('Rate limiter bounds client-key storage with a shared overflow bucket', () => {
   const limiter = createRateLimiter({ windowMs: 60_000, max: 1, maxKeys: 2 });
   const run = (ip: string) => {
