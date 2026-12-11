@@ -784,36 +784,44 @@ export function VideoPlayerModal({
               <div className="w-12 h-12 rounded-full bg-[#E5A93B]/15 border border-[#E5A93B]/40 flex items-center justify-center mx-auto">
                 <Lock className="w-5 h-5 text-[#E5A93B]" aria-hidden="true" />
               </div>
-              <h3 className="text-lg font-bold text-[#F4F5F7]">{t.player.gateTitle}</h3>
+              <h3 className="text-lg font-bold text-[#F4F5F7]">
+                {gateReason === 'SECURE_PLAYBACK_DELIVERY_NOT_CONFIGURED'
+                  ? t.player.playbackUnavailableTitle
+                  : t.player.gateTitle}
+              </h3>
               <p className="text-sm text-[#9AA2B1] leading-relaxed">
-                {gateReason === 'AUTH_REQUIRED'
-                  ? t.player.gateSignedOut
-                  : gateReason === 'DEVICE_LIMIT_REACHED'
-                    ? t.player.deviceLimitReached
-                    : t.player.gateNeedPlan}
+                {gateReason === 'SECURE_PLAYBACK_DELIVERY_NOT_CONFIGURED'
+                  ? t.player.playbackUnavailable
+                  : gateReason === 'AUTH_REQUIRED'
+                    ? t.player.gateSignedOut
+                    : gateReason === 'DEVICE_LIMIT_REACHED'
+                      ? t.player.deviceLimitReached
+                      : t.player.gateNeedPlan}
               </p>
-              <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
-                {!user ? (
-                  <button
-                    type="button"
-                    onClick={() => void signIn()}
-                    className="min-h-[42px] px-5 py-2.5 bg-[#E5A93B] text-[#07080A] text-sm font-bold rounded-lg hover:bg-[#F0B94E] cursor-pointer"
-                  >
-                    {t.actions.signIn}
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onClose();
-                      onGoPlans();
-                    }}
-                    className="min-h-[42px] px-5 py-2.5 bg-[#E5A93B] text-[#07080A] text-sm font-bold rounded-lg hover:bg-[#F0B94E] cursor-pointer"
-                  >
-                    {t.player.gateGoPlans}
-                  </button>
-                )}
-              </div>
+              {gateReason !== 'SECURE_PLAYBACK_DELIVERY_NOT_CONFIGURED' && (
+                <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
+                  {!user ? (
+                    <button
+                      type="button"
+                      onClick={() => void signIn()}
+                      className="min-h-[42px] px-5 py-2.5 bg-[#E5A93B] text-[#07080A] text-sm font-bold rounded-lg hover:bg-[#F0B94E] cursor-pointer"
+                    >
+                      {t.actions.signIn}
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onClose();
+                        onGoPlans();
+                      }}
+                      className="min-h-[42px] px-5 py-2.5 bg-[#E5A93B] text-[#07080A] text-sm font-bold rounded-lg hover:bg-[#F0B94E] cursor-pointer"
+                    >
+                      {t.player.gateGoPlans}
+                    </button>
+                  )}
+                </div>
+              )}
             </div>
           )}
 
