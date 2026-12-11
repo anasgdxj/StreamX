@@ -38,7 +38,15 @@ export function isAllowedMediaSourceUrl(rawUrl: string): boolean {
     return false;
   }
 
+  // URL.port normalizes an explicitly supplied default port (for example :443)
+  // to an empty string. Inspect the raw authority as well so the policy really
+  // rejects every explicit port and user-info form.
+  const authorityMatch = rawUrl.match(/^https:\/\/([^/?#]*)/i);
+  const rawAuthority = authorityMatch?.[1] ?? '';
   if (
+    !authorityMatch ||
+    rawAuthority.includes('@') ||
+    rawAuthority.includes(':') ||
     parsed.protocol !== 'https:' ||
     parsed.username.length > 0 ||
     parsed.password.length > 0 ||
