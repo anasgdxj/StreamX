@@ -6,6 +6,7 @@ import { AuthModal } from './components/AuthModal';
 import { CatalogBrowser } from './components/CatalogBrowser';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { Navbar, type AppSection } from './components/Navbar';
+import { LegalInfoPage, type LegalPageKind } from './components/LegalInfoPage';
 import { TitleDetailView } from './components/TitleDetailView';
 import { VideoPlayerModal, type PlayableSelection } from './components/VideoPlayerModal';
 import { AppProvider, useApp } from './context/AppContext';
@@ -24,6 +25,11 @@ function StreamXWorkspace() {
     return window.location.pathname === '/admin';
   });
 
+  const [legalPage, setLegalPage] = useState<LegalPageKind | null>(() => {
+    if (typeof window === 'undefined') return null;
+    const path = window.location.pathname.replace(/\\/+$/, '') || '/';
+    return path === '/privacy' ? 'privacy' : path === '/terms' ? 'terms' : path === '/contact' ? 'contact' : null;
+  });
   const [section, setSection] = useState<AppSection>('home');
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedTitleDetail, setSelectedTitleDetail] = useState<Title | null>(null);
@@ -33,6 +39,8 @@ function StreamXWorkspace() {
     const onPopState = () => {
       setIsAdminRoute(window.location.pathname === '/admin');
       setIsAdminDemoRoute(ADMIN_DEMO_ENABLED && window.location.pathname === '/admin-demo');
+      const path = window.location.pathname.replace(/\\/+$/, '') || '/';
+      setLegalPage(path === '/privacy' ? 'privacy' : path === '/terms' ? 'terms' : path === '/contact' ? 'contact' : null);
     };
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
@@ -66,6 +74,10 @@ function StreamXWorkspace() {
   }
 
   const handleNavigate = (next: AppSection) => {
+    if (legalPage) {
+      window.history.pushState({}, '', '/');
+      setLegalPage(null);
+    }
     setSelectedTitleDetail(null);
     setSection(next);
   };
@@ -102,7 +114,9 @@ function StreamXWorkspace() {
       />
 
       <main className="flex-1">
-        {section === 'plans' || section === 'account' ? (
+        {legalPage ? (
+          <LegalInfoPage page={legalPage} />
+        ) : section === 'plans' || section === 'account' ? (
           <AccountAndPlansView
             initialTab={section === 'plans' ? 'subscription' : 'subscription'}
             onOpenAdmin={enterAdmin}
@@ -131,8 +145,13 @@ function StreamXWorkspace() {
       <footer className="border-t border-white/[0.08] py-8 px-4 sm:px-8 mb-14 md:mb-0">
         <div className="max-w-[1440px] mx-auto flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-[#9AA2B1]">
           <span className="font-display font-semibold text-[#F4F5F7]">{t.brand}</span>
+          <nav className="flex flex-wrap items-center justify-center gap-x-5 gap-y-2" aria-label="Legal and support">
+            <a href="/privacy" className="transition hover:text-[#E5B85E]">{lang === 'ar' ? 'الخصوصية' : lang === 'tr' ? 'Gizlilik' : 'Privacy'}</a>
+            <a href="/terms" className="transition hover:text-[#E5B85E]">{lang === 'ar' ? 'الشروط' : lang === 'tr' ? 'Koşullar' : 'Terms'}</a>
+            <a href="/contact" className="transition hover:text-[#E5B85E]">{lang === 'ar' ? 'الدعم' : lang === 'tr' ? 'Destek' : 'Support'}</a>
+          </nav>
           <span>
-            © {new Date().getFullYear()} StreamX · Licensed HLS & MPEG-DASH Streaming Platform
+            © {new Date().getFullYear()} StreamX
           </span>
           {ADMIN_DEMO_ENABLED && (
             <a href="/admin-demo" className="font-semibold text-[#E5B85E] transition hover:text-[#F4D38D]">
