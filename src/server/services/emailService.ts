@@ -1,5 +1,3 @@
-import type { LanguageCode } from '../../types';
-
 export type AuthEmailPurpose = 'verify_email' | 'password_reset';
 
 export interface AuthEmailInput {
