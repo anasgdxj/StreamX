@@ -459,6 +459,14 @@ test('RBAC: enforces 5-tier permissions on backend and records immutable admin_a
   // Bootstrap super_admin role directly in PostgreSQL
   await dbQuery(`UPDATE users SET role_id = 'role_super_admin' WHERE id = $1`, [superAdmin.userId]);
 
+  // A database role alone cannot authenticate a non-owner as super-admin in production.
+  const previousConfiguredOwner = process.env.STREAMX_SUPER_ADMIN_EMAIL;
+  process.env.STREAMX_SUPER_ADMIN_EMAIL = 'configured-owner@streamx.test';
+  const nonOwnerSuperAdminDash = await api('GET', '/api/v1/admin/dashboard', { token: superAdmin.token });
+  assert.equal(nonOwnerSuperAdminDash.status, 401);
+  if (previousConfiguredOwner === undefined) delete process.env.STREAMX_SUPER_ADMIN_EMAIL;
+  else process.env.STREAMX_SUPER_ADMIN_EMAIL = previousConfiguredOwner;
+
   // Standard user must be denied admin dashboard (403)
   const userDash = await api('GET', '/api/v1/admin/dashboard', { token: normalUser.token });
   assert.equal(userDash.status, 403);
