@@ -20,9 +20,10 @@ StreamX is a full-stack commercial streaming and subscription platform supportin
 - **Sliding-window rate limiting** on auth, billing, and API routes.
 - **Strict input validation** using `zod` schemas and `$1, $2` parameterized SQL queries across all endpoints.
 - **Media source URL admission control** rejects non-HTTPS URLs, credentials, explicit ports, fragments, IP literals, localhost/private-style hostnames; production additionally requires exact host matches in `STREAMX_MEDIA_HOSTS`. This is an ingestion safeguard, not a substitute for DNS-pinned fetching or a manifest/segment proxy.
-- **CORS origin allowlist** (`CORS_ORIGINS`) and hardened HTTP security headers (`X-Content-Type-Options`, `Referrer-Policy`, `Strict-Transport-Security` in prod, `Permissions-Policy`).
+- **CORS origin allowlist**: production trusts only explicit `APP_URL` and `CORS_ORIGINS` values; request `Host` and forwarded-host headers cannot expand the allowlist. Development may use the request host and localhost.
 - **Media source confidentiality**: `media_sources` rows never leave public catalog endpoints. Production playback is disabled until secure delivery is implemented; do not enable direct upstream URLs as a workaround. Frontend cannot mutate subscription or payment state directly.
 - **Production startup guard**: Production requires an external PostgreSQL connection, `STREAMX_SUPER_ADMIN_EMAIL`, `RESEND_API_KEY`, `STREAMX_EMAIL_FROM` (a sender address verified by Resend), and independent session/playback signing secrets of at least 32 characters. The configured owner email must be verified by Firebase before receiving the initial super-admin role.
+- **Firebase identity linking**: Firebase ID-token exchange requires a verified email, rejects UID/email conflicts and ambiguous account matches, and locks the selected PostgreSQL account row while linking.
 - **Transactional auth email**: Resend sends Arabic, English, or Turkish verification and password-reset codes. Verification codes expire after 24 hours; reset codes expire after 20 minutes. The API stores only SHA-256 token hashes, invalidates previous outstanding codes when a replacement is issued, and locks token rows while consuming them to prevent concurrent replay. Production never returns raw tokens in API responses.
 
 ## Local Setup, Migrations & Tests
