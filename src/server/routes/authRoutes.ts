@@ -443,8 +443,10 @@ export function createAuthRouter(): Router {
 
     const email = parsed.data.email.toLowerCase();
     try {
-      const userRes = await dbQuery<{ id: string }>(
-        'SELECT id FROM users WHERE LOWER(email) = $1 LIMIT 1',
+      const userRes = await dbQuery<{ id: string; preferred_lang: 'ar' | 'en' | 'tr' | null }>(
+        `SELECT u.id, up.preferred_lang FROM users u
+         LEFT JOIN user_profiles up ON up.user_id = u.id
+         WHERE LOWER(u.email) = $1 LIMIT 1`,
         [email],
       );
       const user = userRes.rows[0];
@@ -470,7 +472,7 @@ export function createAuthRouter(): Router {
           to: email,
           token: rawResetToken,
           purpose: 'password_reset',
-          language: 'en',
+          language: user.preferred_lang || 'ar',
         });
         if (process.env.NODE_ENV !== 'production') {
           payload.devResetToken = rawResetToken;
