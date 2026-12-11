@@ -877,6 +877,12 @@ export function createAdminRouter(): Router {
     const perms = req.principal!.permissions;
     const d = parsed.data;
 
+    // A subscription grant is one atomic operation: duration and plan must be supplied together.
+    if ((d.grantDays === undefined) !== (d.planId === undefined)) {
+      res.status(400).json({ error: 'SUBSCRIPTION_GRANT_REQUIRES_PLAN_AND_DURATION' });
+      return;
+    }
+
     if (d.role && !perms.has('roles:manage')) {
       res.status(403).json({ error: 'FORBIDDEN_ROLES_MANAGE_REQUIRED' });
       return;
