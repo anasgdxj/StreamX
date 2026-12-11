@@ -41,7 +41,29 @@ export function createApiApp(): Express {
   return app;
 }
 
+function assertProductionConfiguration(): void {
+  if (process.env.NODE_ENV !== 'production') return;
+
+  const requiredSecrets = ['SESSION_SIGNING_SECRET', 'PLAYBACK_SIGNING_SECRET'];
+  const missing = requiredSecrets.filter((name) => {
+    const value = process.env[name]?.trim() || '';
+    return value.length < 32;
+  });
+
+  const ownerEmail = process.env.STREAMX_SUPER_ADMIN_EMAIL?.trim() || '';
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(ownerEmail)) {
+    missing.push('STREAMX_SUPER_ADMIN_EMAIL');
+  }
+
+  if (missing.length > 0) {
+    throw new Error(
+      `Invalid production configuration. Set valid values (signing secrets must be at least 32 characters): ${missing.join(', ')}`,
+    );
+  }
+}
+
 async function startServer() {
+  assertProductionConfiguration();
   const app = createApiApp();
   const PORT = Number(process.env.PORT || 3000);
 
