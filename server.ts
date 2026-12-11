@@ -41,7 +41,7 @@ export function createApiApp(): Express {
   return app;
 }
 
-function assertProductionConfiguration(): void {
+export function assertProductionConfiguration(): void {
   if (process.env.NODE_ENV !== 'production') return;
 
   const requiredSecrets = ['SESSION_SIGNING_SECRET', 'PLAYBACK_SIGNING_SECRET'];
@@ -52,7 +52,7 @@ function assertProductionConfiguration(): void {
 
   if (!process.env.RESEND_API_KEY?.trim()) missing.push('RESEND_API_KEY');
   const emailFrom = process.env.STREAMX_EMAIL_FROM?.trim() || '';
-  if (!/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(emailFrom)) {
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailFrom)) {
     missing.push('STREAMX_EMAIL_FROM');
   }
 
