@@ -35,6 +35,17 @@ type AdminTab =
   | 'users'
   | 'audit';
 
+interface DashboardStats {
+  registeredAccounts: number | null;
+  activeSubscribers: number | null;
+  liveChannels: number | null;
+  titles: number | null;
+  registeredStreamSources: number | null;
+  activationVouchers: number | null;
+  verifiedPayments: number | null;
+  auditEvents: number | null;
+}
+
 interface PaymentEntry {
   id: string;
   userId: string;
@@ -59,6 +70,7 @@ export function AdminConsole({ onExitAdmin }: { onExitAdmin: () => void }) {
   const [payments, setPayments] = useState<PaymentEntry[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
   const [mediaSources, setMediaSources] = useState<MediaSource[]>([]);
+  const [stats, setStats] = useState<DashboardStats | null>(null);
 
   const perms = new Set(profile?.permissions || []);
 
@@ -132,7 +144,9 @@ export function AdminConsole({ onExitAdmin }: { onExitAdmin: () => void }) {
         payments: PaymentEntry[];
         auditLogs: AuditLogEntry[];
         mediaSources: MediaSource[];
+        stats: DashboardStats;
       };
+      setStats(data.stats || null);
       setUsers(data.users || []);
       setCodes(data.codes || []);
       setSubscriptions(data.subscriptions || []);
@@ -315,17 +329,6 @@ export function AdminConsole({ onExitAdmin }: { onExitAdmin: () => void }) {
   ];
 
   const visibleTabs = navTabs.filter((n) => n.show);
-  const verifiedPaymentsCount = payments.filter((payment) => payment.status === 'succeeded').length;
-
-  const activeSubscribersCount = users.filter((u) => {
-    if (u.role !== 'user' || u.status !== 'active' || u.subscriptionStatus !== 'active') return false;
-    if (u.subscriptionExpiresAt == null) return false;
-    const expiresAt =
-      typeof u.subscriptionExpiresAt === 'number'
-        ? u.subscriptionExpiresAt
-        : Date.parse(u.subscriptionExpiresAt);
-    return Number.isFinite(expiresAt) && expiresAt > Date.now();
-  }).length;
 
   return (
     <div className="min-h-screen bg-[#07080A] text-[#F4F5F7] flex flex-col lg:flex-row">
@@ -397,21 +400,21 @@ export function AdminConsole({ onExitAdmin }: { onExitAdmin: () => void }) {
         {tab === 'overview' && (
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
             {[
-              { label: 'Registered Accounts', val: users.length },
-              { label: 'Active Subscribers', val: activeSubscribersCount },
-              { label: 'Live Channels', val: catalog.channels.length },
-              { label: 'Movies & Series', val: catalog.titles.length },
-              { label: 'Registered Stream Sources', val: mediaSources.length },
-              { label: 'Activation Vouchers', val: codes.length },
-              { label: 'Verified Payments', val: verifiedPaymentsCount },
-              { label: 'Audit Events', val: auditLogs.length },
+              { label: 'Registered Accounts', val: stats?.registeredAccounts ?? null },
+              { label: 'Active Subscribers', val: stats?.activeSubscribers ?? null },
+              { label: 'Live Channels', val: stats?.liveChannels ?? null },
+              { label: 'Movies & Series', val: stats?.titles ?? null },
+              { label: 'Registered Stream Sources', val: stats?.registeredStreamSources ?? null },
+              { label: 'Activation Vouchers', val: stats?.activationVouchers ?? null },
+              { label: 'Verified Payments', val: stats?.verifiedPayments ?? null },
+              { label: 'Audit Events', val: stats?.auditEvents ?? null },
             ].map((stat) => (
               <div
                 key={stat.label}
                 className="bg-[#101216] border border-white/[0.08] rounded-xl p-4 space-y-1"
               >
                 <div className="text-xs text-[#9AA2B1]">{stat.label}</div>
-                <div className="text-2xl font-bold font-mono-tabular text-[#F4F5F7]">{stat.val}</div>
+                <div className="text-2xl font-bold font-mono-tabular text-[#F4F5F7]">{stat.val === null ? '—' : stat.val}</div>
               </div>
             ))}
           </div>
