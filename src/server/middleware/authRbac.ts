@@ -92,6 +92,11 @@ async function resolveSessionPrincipal(token: string): Promise<AuthenticatedPrin
   if (Date.parse(row.session_expires_at) <= Date.now()) return null;
   if (row.status !== 'active') return null;
 
+  const ownerEmail = getOwnerSuperAdminEmail();
+  if (row.role_slug === 'super_admin' && ownerEmail && row.email.trim().toLowerCase() !== ownerEmail) {
+    return null;
+  }
+
   const permissions = await loadPermissionsForRole(row.role_id);
   return {
     userId: row.user_id,
@@ -141,6 +146,7 @@ async function resolveOrSyncFirebasePrincipal(authHeader: string): Promise<Authe
 
     if (existing.rows[0]) {
       const u = existing.rows[0];
+      if (u.role_slug === 'super_admin' && ownerEmail && !isOwner) return null;
       if (
         (u.firebase_uid && u.firebase_uid !== decoded.uid) ||
         u.email.trim().toLowerCase() !== normalizedEmail
