@@ -8,7 +8,6 @@ import {
   Bell,
   Clapperboard,
   CreditCard,
-  Film,
   LayoutDashboard,
   LockKeyhole,
   Radio,
@@ -220,7 +219,7 @@ export function AdminDemoConsole({ onExit }: { onExit: () => void }) {
     { label: t.metrics.revenue, value: '$28,450', change: '+4.6%', Icon: CreditCard, positive: true },
   ];
 
-  const renderStatus = (status: keyof typeof t) => {
+  const renderStatus = (status: 'activeStatus' | 'pending' | 'expired') => {
     const label = t[status];
     const isActive = status === 'activeStatus';
     return (
