@@ -37,6 +37,8 @@ test('Media source URL validation blocks unsafe origins and requires production 
     assert.equal(isAllowedMediaSourceUrl('https://localhost/master.m3u8'), false);
     assert.equal(isAllowedMediaSourceUrl('https://user:pass@media.example.com/master.m3u8'), false);
     assert.equal(isAllowedMediaSourceUrl('https://media.example.com:8443/master.m3u8'), false);
+    assert.equal(isAllowedMediaSourceUrl('https://media.example.com:443/master.m3u8'), false);
+    assert.equal(isAllowedMediaSourceUrl('https://@media.example.com/master.m3u8'), false);
 
     process.env.NODE_ENV = 'production';
     assert.equal(isAllowedMediaSourceUrl('https://media.example.com/master.m3u8'), false);
