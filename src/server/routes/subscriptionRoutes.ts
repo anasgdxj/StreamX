@@ -31,11 +31,26 @@ export async function activateOrExtendSubscriptionTx(
     providerRef: string;
   },
 ): Promise<{ subscriptionId: string; startsAt: string; expiresAt: string; maxDevices: number }> {
+  if (!Number.isSafeInteger(params.durationDays) || params.durationDays < 1 || params.durationDays > 3660) {
+    throw new Error('SUBSCRIPTION_DURATION_INVALID');
+  }
+
+  // Serialize every entitlement grant for this account. Locking the user row
+  // prevents two independent checkouts or voucher redemptions from reading the
+  // same expiry and accidentally granting overlapping time instead of stacking.
+  const userLock = await tx.query<{ id: string }>(
+    'SELECT id FROM users WHERE id = $1 FOR UPDATE',
+    [params.userId],
+  );
+  if (!userLock.rows[0]) throw new Error('SUBSCRIPTION_USER_NOT_FOUND');
+
   const planRes = await tx.query<{ max_devices: number }>(
     'SELECT max_devices FROM subscription_plans WHERE id = $1 LIMIT 1',
     [params.planId],
   );
-  const maxDevices = planRes.rows[0]?.max_devices ?? 2;
+  const plan = planRes.rows[0];
+  if (!plan) throw new Error('SUBSCRIPTION_PLAN_NOT_FOUND');
+  const maxDevices = plan.max_devices;
 
   const existingActive = await tx.query<{ id: string; expires_at: string }>(
     `SELECT id, expires_at
