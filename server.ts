@@ -50,11 +50,18 @@ export function assertProductionConfiguration(): void {
     return value.length < 32;
   });
 
+  const emailPasswordAuthMode = process.env.STREAMX_EMAIL_PASSWORD_AUTH_ENABLED?.trim().toLowerCase() || 'true';
+  if (emailPasswordAuthMode !== 'true' && emailPasswordAuthMode !== 'false') {
+    missing.push('STREAMX_EMAIL_PASSWORD_AUTH_ENABLED must be true or false');
+  }
+
   if (process.env.PGSSL?.trim().toLowerCase() !== 'true') missing.push('PGSSL=true');
-  if (!process.env.RESEND_API_KEY?.trim()) missing.push('RESEND_API_KEY');
-  const emailFrom = process.env.STREAMX_EMAIL_FROM?.trim() || '';
-  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailFrom)) {
-    missing.push('STREAMX_EMAIL_FROM');
+  if (emailPasswordAuthMode === 'true') {
+    if (!process.env.RESEND_API_KEY?.trim()) missing.push('RESEND_API_KEY');
+    const emailFrom = process.env.STREAMX_EMAIL_FROM?.trim() || '';
+    if (!/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(emailFrom)) {
+      missing.push('STREAMX_EMAIL_FROM');
+    }
   }
 
   const ownerEmail = process.env.STREAMX_SUPER_ADMIN_EMAIL?.trim() || '';
