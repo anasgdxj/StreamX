@@ -24,6 +24,7 @@ export function createRateLimiter(options: {
   maxKeys?: number;
 }) {
   const store = new Map<string, RateBucket>();
+  let sweepCounter = 0;
   activeStores.push(store);
 
   return (req: Request, res: Response, next: NextFunction): void => {
