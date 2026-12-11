@@ -267,6 +267,7 @@ test('Playback token claims are bounded and production requires a configured sig
     targetId: 'title_demo_1',
     deviceId: 'device-1',
     expiresAt: now + 60_000,
+    sessionId: '11111111-1111-4111-8111-111111111111',
   };
 
   const token = signPlaybackSession(valid);
@@ -1091,6 +1092,18 @@ test('Phase 3 APIs: EPG schedules, title details + seasons + similar, lastChanne
   assert.equal(validVerify.headers.referrerPolicy, 'no-referrer');
   assert.equal(validVerify.json.valid, true);
   assert.equal(validVerify.json.targetId, 'title_big_buck_family');
+  const activeSession = await dbQuery<{ count: string }>(
+    'SELECT COUNT(*)::text AS count FROM playback_sessions WHERE session_id = $1 AND revoked_at IS NULL',
+    [String(playRes.json.sessionId)],
+  );
+  assert.equal(Number(activeSession.rows[0].count), 1);
+
+  const revokePlayback = await api('POST', '/api/v1/playback/revoke', { token: playbackToken });
+  assert.equal(revokePlayback.status, 200);
+  assert.equal(revokePlayback.json.revoked, true);
+  const revokedVerify = await api('GET', '/api/v1/playback/verify-token', { token: playbackToken });
+  assert.equal(revokedVerify.status, 401);
+  assert.equal(revokedVerify.json.error, 'PLAYBACK_SESSION_REVOKED_OR_EXPIRED');
 
   // Credentials in query strings are rejected to avoid URL/log/history leakage.
   const queryTokenVerify = await api(
