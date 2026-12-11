@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import { Router } from 'express';
 import { z } from 'zod';
-import { dbQuery } from '../../db/database.ts';
+import { dbQuery, withDbTransaction } from '../../db/database.ts';
 import { canAuthorizeDevice, computeWatchProgress } from '../../utils/streamxLogic.ts';
 import { requireAuth } from '../middleware/authRbac.ts';
 import { getActiveSubscriptionSummary } from './authRoutes.ts';
@@ -197,35 +197,49 @@ export function createAccountRouter(): Router {
     const userId = req.principal!.userId;
     const isAdminRole = req.principal!.permissions.has('admin:access');
     try {
-      if (!isAdminRole) {
-        const [devRes, subSummary] = await Promise.all([
-          dbQuery<{ device_id: string }>('SELECT device_id FROM user_devices WHERE user_id = $1', [userId]),
-          getActiveSubscriptionSummary(userId),
-        ]);
-        const existingIds = devRes.rows.map((d) => d.device_id);
-        if (!canAuthorizeDevice(existingIds, parsed.data.deviceId, subSummary.maxDevices)) {
-          res.status(403).json({
-            error: 'DEVICE_LIMIT_REACHED',
-            maxDevices: subSummary.maxDevices,
-          });
-          return;
-        }
-      }
+      const registration = await withDbTransaction(async (tx) => {
+        // Serialize registrations per account so concurrent requests cannot
+        // exceed the plan's device limit.
+        await tx.query('SELECT id FROM users WHERE id = $1 FOR UPDATE', [userId]);
 
-      await dbQuery(
-        `INSERT INTO user_devices (id, user_id, device_id, device_name, platform, last_ip, last_active_at)
-         VALUES ($1, $2, $3, $4, $5, $6, NOW())
-         ON CONFLICT (user_id, device_id)
-         DO UPDATE SET device_name = EXCLUDED.device_name, platform = EXCLUDED.platform, last_ip = EXCLUDED.last_ip, last_active_at = NOW()`,
-        [
-          `dev_${crypto.randomUUID()}`,
-          userId,
-          parsed.data.deviceId,
-          parsed.data.deviceName,
-          parsed.data.platform,
-          (req.ip || '').slice(0, 64),
-        ],
-      );
+        if (!isAdminRole) {
+          const [devRes, subSummary] = await Promise.all([
+            tx.query<{ device_id: string }>(
+              'SELECT device_id FROM user_devices WHERE user_id = $1',
+              [userId],
+            ),
+            getActiveSubscriptionSummary(userId),
+          ]);
+          const existingIds = devRes.rows.map((d) => d.device_id);
+          if (!canAuthorizeDevice(existingIds, parsed.data.deviceId, subSummary.maxDevices)) {
+            return { allowed: false as const, maxDevices: subSummary.maxDevices };
+          }
+        }
+
+        await tx.query(
+          `INSERT INTO user_devices (id, user_id, device_id, device_name, platform, last_ip, last_active_at)
+           VALUES ($1, $2, $3, $4, $5, $6, NOW())
+           ON CONFLICT (user_id, device_id)
+           DO UPDATE SET device_name = EXCLUDED.device_name, platform = EXCLUDED.platform, last_ip = EXCLUDED.last_ip, last_active_at = NOW()`,
+          [
+            `dev_${crypto.randomUUID()}`,
+            userId,
+            parsed.data.deviceId,
+            parsed.data.deviceName,
+            parsed.data.platform,
+            (req.ip || '').slice(0, 64),
+          ],
+        );
+        return { allowed: true as const };
+      });
+
+      if (!registration.allowed) {
+        res.status(403).json({
+          error: 'DEVICE_LIMIT_REACHED',
+          maxDevices: registration.maxDevices,
+        });
+        return;
+      }
       res.json({ ok: true });
     } catch (err) {
       console.error('Device register error:', err);
