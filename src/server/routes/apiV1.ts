@@ -860,7 +860,7 @@ export function createApiV1Router(): Router {
   });
 
   // Verifies HMAC-signed playbackToken for Web/Android/Edge clients
-  router.get('/playback/verify-token', (req, res) => {
+  router.get('/playback/verify-token', async (req, res) => {
     res.setHeader('Cache-Control', 'private, no-store, max-age=0');
     res.setHeader('Pragma', 'no-cache');
     res.setHeader('Referrer-Policy', 'no-referrer');
