@@ -738,3 +738,23 @@ test('Phase 3 APIs: EPG schedules, title details + seasons + similar, lastChanne
   assert.equal(tamperedVerify.status, 401);
 });
 
+test('Production playback authorization fails closed before exposing any upstream media URL', async () => {
+  const previousNodeEnv = process.env.NODE_ENV;
+  try {
+    process.env.NODE_ENV = 'production';
+    const response = await api('POST', '/api/v1/playback/authorize', {
+      body: {
+        targetType: 'channel',
+        targetId: 'ch_streamx_news_intl',
+        deviceId: 'production-test-device',
+      },
+    });
+    assert.equal(response.status, 503);
+    assert.equal(response.json.error, 'SECURE_PLAYBACK_DELIVERY_NOT_CONFIGURED');
+    assert.equal(JSON.stringify(response.json).includes('https://'), false);
+    assert.equal(JSON.stringify(response.json).includes('.m3u8'), false);
+  } finally {
+    if (previousNodeEnv === undefined) delete process.env.NODE_ENV;
+    else process.env.NODE_ENV = previousNodeEnv;
+  }
+});
