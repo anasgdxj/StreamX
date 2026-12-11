@@ -266,7 +266,6 @@ export interface PlaybackAuthorization {
   authorized: boolean;
   streamType: StreamType;
   streamUrl: string;
-  signedVerifyUrl?: string;
   playbackToken: string;
   expiresAt: number;
   licenseHolder?: string;
