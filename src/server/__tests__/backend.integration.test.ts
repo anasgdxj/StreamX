@@ -110,6 +110,7 @@ test('Firebase identity sync requires a verified email and stable identity', () 
 test('Production configuration accepts valid Resend sender email addresses', () => {
   const keys = [
     'NODE_ENV',
+    'PGSSL',
     'SESSION_SIGNING_SECRET',
     'PLAYBACK_SIGNING_SECRET',
     'RESEND_API_KEY',
@@ -119,6 +120,7 @@ test('Production configuration accepts valid Resend sender email addresses', () 
   const previous = new Map(keys.map((key) => [key, process.env[key]]));
   try {
     process.env.NODE_ENV = 'production';
+    process.env.PGSSL = 'true';
     process.env.SESSION_SIGNING_SECRET = 's'.repeat(40);
     process.env.PLAYBACK_SIGNING_SECRET = 'p'.repeat(40);
     process.env.RESEND_API_KEY = 're_test_key';
@@ -126,6 +128,10 @@ test('Production configuration accepts valid Resend sender email addresses', () 
     process.env.STREAMX_SUPER_ADMIN_EMAIL = 'owner@example.com';
 
     assert.doesNotThrow(() => assertProductionConfiguration());
+
+    process.env.PGSSL = 'false';
+    assert.throws(() => assertProductionConfiguration(), /PGSSL=true/);
+    process.env.PGSSL = 'true';
 
     process.env.STREAMX_EMAIL_FROM = 'not-an-email';
     assert.throws(() => assertProductionConfiguration(), /STREAMX_EMAIL_FROM/);
