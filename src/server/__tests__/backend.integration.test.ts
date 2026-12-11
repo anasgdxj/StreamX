@@ -441,6 +441,29 @@ test('Auth: registration, email verification, 5-attempt brute-force lockout, and
   assert.equal(String((newLogin.json.user as Record<string, unknown>).uid), userId);
 });
 
+test('Password login rejects administratively locked accounts without creating a session', async () => {
+  const { userId } = await registerAndLogin('admin-locked@streamx.test', 'LockedPass!2026', 'Locked User');
+
+  await dbQuery("UPDATE users SET status = 'locked' WHERE id = $1", [userId]);
+  const before = await dbQuery<{ count: string }>(
+    'SELECT COUNT(*)::text AS count FROM user_sessions WHERE user_id = $1',
+    [userId],
+  );
+
+  const login = await api('POST', '/api/v1/auth/login', {
+    body: { email: 'admin-locked@streamx.test', password: 'LockedPass!2026', deviceId: 'dev-admin-locked' },
+  });
+
+  assert.equal(login.status, 403);
+  assert.equal(login.json.error, 'ACCOUNT_LOCKED_BY_ADMIN');
+
+  const after = await dbQuery<{ count: string }>(
+    'SELECT COUNT(*)::text AS count FROM user_sessions WHERE user_id = $1',
+    [userId],
+  );
+  assert.equal(after.rows[0]?.count, before.rows[0]?.count);
+});
+
 test('Public catalog & episodes never expose protected media_sources streamUrl', async () => {
   const catalog = await api('GET', '/api/v1/catalog');
   assert.equal(catalog.status, 200);
