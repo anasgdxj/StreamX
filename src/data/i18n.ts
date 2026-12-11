@@ -101,6 +101,8 @@ export interface TranslationDict {
     gateTitle: string;
     gateSignedOut: string;
     gateNeedPlan: string;
+    playbackUnavailableTitle: string;
+    playbackUnavailable: string;
     gateGoPlans: string;
     deviceLimitReached: string;
     play: string;
@@ -304,6 +306,8 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationDict> = {
       gateTitle: 'محتوى محمي للمشتركين',
       gateSignedOut: 'سجّل الدخول بحسابك للتحقق من اشتراكك وتشغيل البث المرخص عبر أجهزتك.',
       gateNeedPlan: 'هذا المحتوى متاح للمشتركين الفعّالين. اختر باقة شهرية أو سنوية أو فعّل كود اشتراك للوصول الفوري.',
+      playbackUnavailableTitle: 'التشغيل غير متاح حالياً',
+      playbackUnavailable: 'تم إيقاف تشغيل المحتوى مؤقتاً لحماية روابط البث. سيصبح متاحاً بعد اكتمال تجهيز خدمة البث الآمن.',
       gateGoPlans: 'عرض الباقات وتفعيل الكود',
       deviceLimitReached: 'تم الوصول للحد الأقصى للأجهزة المرتبطة بباقتك. أزل جهازاً من إدارة الحساب للمتابعة.',
       play: 'تشغيل',
@@ -505,6 +509,8 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationDict> = {
       gateTitle: 'Subscriber Playback Gate',
       gateSignedOut: 'Sign in with your StreamX account to verify your plan and authorize this stream.',
       gateNeedPlan: 'This title requires an active subscription. Choose a monthly or annual plan or redeem an activation code.',
+      playbackUnavailableTitle: 'Playback is temporarily unavailable',
+      playbackUnavailable: 'Playback is temporarily disabled while secure streaming delivery is being configured. The content will be available once the protected streaming service is ready.',
       gateGoPlans: 'View Plans & Redeem Code',
       deviceLimitReached: 'Your account reached its linked device limit. Remove an older device in Account settings to continue.',
       play: 'Play',
@@ -706,6 +712,8 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationDict> = {
       gateTitle: 'Abone Doğrulama Kapısı',
       gateSignedOut: 'Lisanslı yayını yetkilendirmek ve cihazlarınızı yönetmek için hesabınıza giriş yapın.',
       gateNeedPlan: 'Bu içerik aktif abonelik gerektirir. Aylık/yıllık bir plan seçin veya aktivasyon kodu girin.',
+      playbackUnavailableTitle: 'Oynatma şu anda kullanılamıyor',
+      playbackUnavailable: 'Güvenli yayın teslimatı yapılandırılırken oynatma geçici olarak devre dışı bırakıldı. Korumalı yayın hizmeti hazır olduğunda içerik kullanılabilir olacak.',
       gateGoPlans: 'Planları Gör ve Kod Kullan',
       deviceLimitReached: 'Hesabınız izin verilen maksimum cihaz sınırına ulaştı. Devam etmek için hesap ayarlarından bir cihazı kaldırın.',
       play: 'Oynat',
