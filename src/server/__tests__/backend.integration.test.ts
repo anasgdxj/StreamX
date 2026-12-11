@@ -476,6 +476,32 @@ test('RBAC: enforces 5-tier permissions on backend and records immutable admin_a
     assert.equal(promote.status, 200);
   }
 
+  // A super-admin cannot mint another super-admin: only the configured, verified owner may hold that role.
+  const previousOwnerEmail = process.env.STREAMX_SUPER_ADMIN_EMAIL;
+  process.env.STREAMX_SUPER_ADMIN_EMAIL = 'super@streamx.test';
+  const unauthorizedSuperAdmin = await api('PATCH', `/api/v1/admin/users/${normalUser.userId}/access`, {
+    token: superAdmin.token,
+    body: { role: 'super_admin' },
+  });
+  assert.equal(unauthorizedSuperAdmin.status, 409);
+  assert.equal(unauthorizedSuperAdmin.json.error, 'SUPER_ADMIN_MUST_BE_VERIFIED_OWNER');
+
+  // The configured owner cannot accidentally remove their own root access or lock themselves out.
+  const ownerDemotion = await api('PATCH', `/api/v1/admin/users/${superAdmin.userId}/access`, {
+    token: superAdmin.token,
+    body: { role: 'admin' },
+  });
+  assert.equal(ownerDemotion.status, 409);
+  assert.equal(ownerDemotion.json.error, 'OWNER_ROLE_IMMUTABLE');
+  const ownerLockout = await api('PATCH', `/api/v1/admin/users/${superAdmin.userId}/access`, {
+    token: superAdmin.token,
+    body: { status: 'suspended' },
+  });
+  assert.equal(ownerLockout.status, 409);
+  assert.equal(ownerLockout.json.error, 'OWNER_STATUS_IMMUTABLE');
+  if (previousOwnerEmail === undefined) delete process.env.STREAMX_SUPER_ADMIN_EMAIL;
+  else process.env.STREAMX_SUPER_ADMIN_EMAIL = previousOwnerEmail;
+
   // Content Manager CAN create channels/titles/episodes, CANNOT generate codes or change roles
   const cmChannel = await api('POST', '/api/v1/admin/channels', {
     token: manager.token,
