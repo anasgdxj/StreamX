@@ -13,7 +13,7 @@ import { createSubscriptionAndPaymentRouters } from './subscriptionRoutes.ts';
 const playbackAuthorizeSchema = z.object({
   targetType: z.enum(['channel', 'movie', 'episode']),
   targetId: z.string().trim().regex(/^[a-zA-Z0-9_-]{1,128}$/),
-  deviceId: z.string().trim().max(128).optional(),
+  deviceId: z.string().trim().min(2).max(120),
 });
 
 interface EpgRow {
@@ -760,19 +760,27 @@ export function createApiV1Router(): Router {
           return;
         }
 
-        if (!isAdminRole && deviceId) {
+        if (!isAdminRole) {
           const devRes = await dbQuery<{ device_id: string }>(
-            'SELECT device_id FROM user_devices WHERE user_id = $1',
+            'SELECT device_id FROM user_devices WHERE user_id = $1 ORDER BY last_active_at DESC, created_at DESC',
             [principal.userId],
           );
-          const existingIds = devRes.rows.map((d) => d.device_id);
-          if (!canAuthorizeDevice(existingIds, deviceId, subSummary.maxDevices)) {
+          const registeredDeviceIds = devRes.rows.map((d) => d.device_id);
+          if (!registeredDeviceIds.includes(deviceId)) {
+            res.status(403).json({ error: 'DEVICE_NOT_REGISTERED' });
+            return;
+          }
+          if (!canAuthorizeDevice(registeredDeviceIds.slice(0, subSummary.maxDevices), deviceId, subSummary.maxDevices)) {
             res.status(403).json({
               error: 'DEVICE_LIMIT_REACHED',
               maxDevices: subSummary.maxDevices,
             });
             return;
           }
+          await dbQuery(
+            'UPDATE user_devices SET last_active_at = NOW(), last_ip = $1 WHERE user_id = $2 AND device_id = $3',
+            [(req.ip || '').slice(0, 64), principal.userId, deviceId],
+          );
         }
       }
 
