@@ -833,7 +833,6 @@ export function createApiV1Router(): Router {
         authorized: true,
         streamType: resolvedType,
         streamUrl: resolvedUrl,
-        signedVerifyUrl: `/api/v1/playback/verify-token?token=${encodeURIComponent(playbackToken)}`,
         playbackToken,
         expiresAt,
         licenseHolder,
@@ -852,10 +851,15 @@ export function createApiV1Router(): Router {
     res.setHeader('Pragma', 'no-cache');
     res.setHeader('Referrer-Policy', 'no-referrer');
 
-    const queryTok = typeof req.query.token === 'string' ? req.query.token.trim() : '';
+    // Never accept bearer credentials in a URL: query strings can be retained
+    // by access logs, browser history, analytics, and intermediary systems.
+    if (typeof req.query.token === 'string') {
+      res.status(400).json({ valid: false, error: 'PLAYBACK_TOKEN_MUST_USE_AUTHORIZATION_HEADER' });
+      return;
+    }
+
     const authHeader = typeof req.headers.authorization === 'string' ? req.headers.authorization : '';
-    const bearerTok = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
-    const token = queryTok || bearerTok;
+    const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
     if (!token) {
       res.status(401).json({ valid: false, error: 'MISSING_PLAYBACK_TOKEN' });
       return;
