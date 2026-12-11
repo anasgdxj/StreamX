@@ -1083,14 +1083,26 @@ test('Phase 3 APIs: EPG schedules, title details + seasons + similar, lastChanne
 
   // Verify signed playbackToken succeeds on valid token and fails 401 on tampered token
   const playbackToken = String(playRes.json.playbackToken);
-  const validVerify = await api('GET', `/api/v1/playback/verify-token?token=${encodeURIComponent(playbackToken)}`);
+  const validVerify = await api('GET', '/api/v1/playback/verify-token', {
+    token: playbackToken,
+  });
   assert.equal(validVerify.status, 200);
   assert.match(String(validVerify.headers.cacheControl), /no-store/);
   assert.equal(validVerify.headers.referrerPolicy, 'no-referrer');
   assert.equal(validVerify.json.valid, true);
   assert.equal(validVerify.json.targetId, 'title_big_buck_family');
 
-  const tamperedVerify = await api('GET', `/api/v1/playback/verify-token?token=${encodeURIComponent(playbackToken + 'tamper')}`);
+  // Credentials in query strings are rejected to avoid URL/log/history leakage.
+  const queryTokenVerify = await api(
+    'GET',
+    `/api/v1/playback/verify-token?token=${encodeURIComponent(playbackToken)}`,
+  );
+  assert.equal(queryTokenVerify.status, 400);
+  assert.equal(queryTokenVerify.json.error, 'PLAYBACK_TOKEN_MUST_USE_AUTHORIZATION_HEADER');
+
+  const tamperedVerify = await api('GET', '/api/v1/playback/verify-token', {
+    token: playbackToken + 'tamper',
+  });
   assert.equal(tamperedVerify.status, 401);
 });
 
