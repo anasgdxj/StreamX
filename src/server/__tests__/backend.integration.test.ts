@@ -778,15 +778,25 @@ test('Subscriptions, Activation Codes, Expired/Cancelled blocking, and Device Li
     ),
   );
   assert.deepEqual(concurrentRedemptions.map((result) => result.status), [200, 200]);
-  const stackedExpiries = await dbQuery<{ earliest: string; latest: string }>(
-    `SELECT MIN(expires_at)::text AS earliest, MAX(expires_at)::text AS latest
+  const stackedSubscriptions = await dbQuery<{ starts_at: string; expires_at: string }>(
+    `SELECT starts_at::text, expires_at::text
      FROM subscriptions
-     WHERE user_id = $1 AND status = 'active'`,
+     WHERE user_id = $1 AND status = 'active'
+     ORDER BY starts_at ASC, created_at ASC`,
     [viewer.userId],
   );
   const expirySpanMs =
-    Date.parse(stackedExpiries.rows[0].latest) - Date.parse(stackedExpiries.rows[0].earliest);
+    Date.parse(stackedSubscriptions.rows.at(-1)!.expires_at) -
+    Date.parse(stackedSubscriptions.rows[0].expires_at);
   assert.ok(expirySpanMs >= 59 * 24 * 60 * 60 * 1000, 'concurrent grants must stack at least 60 days');
+  for (let index = 1; index < stackedSubscriptions.rows.length; index += 1) {
+    const previousExpiry = Date.parse(stackedSubscriptions.rows[index - 1].expires_at);
+    const nextStart = Date.parse(stackedSubscriptions.rows[index].starts_at);
+    assert.ok(
+      nextStart >= previousExpiry - 1000,
+      'stacked subscriptions must start only after the previous subscription expires',
+    );
+  }
 
   // A missing device identity must not pass playback request validation.
   const missingDevice = await api('POST', '/api/v1/playback/authorize', {
