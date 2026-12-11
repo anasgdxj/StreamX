@@ -656,6 +656,38 @@ test('Subscriptions, Activation Codes, Expired/Cancelled blocking, and Device Li
   assert.equal(redeem2.status, 400);
   assert.equal(redeem2.json.error, 'CODE_ALREADY_USED');
 
+  // Two different valid vouchers redeemed simultaneously must stack sequentially,
+  // rather than both extending the same pre-transaction expiry timestamp.
+  const concurrentCodes = await Promise.all([
+    api('POST', '/api/v1/admin/codes', {
+      token: admin.token,
+      body: { planId: 'plan_essential_monthly', durationDays: 30 },
+    }),
+    api('POST', '/api/v1/admin/codes', {
+      token: admin.token,
+      body: { planId: 'plan_essential_monthly', durationDays: 30 },
+    }),
+  ]);
+  assert.deepEqual(concurrentCodes.map((result) => result.status), [201, 201]);
+  const concurrentRedemptions = await Promise.all(
+    concurrentCodes.map((result) =>
+      api('POST', '/api/v1/subscriptions/redeem-code', {
+        token: viewer.token,
+        body: { code: String(result.json.plainCode) },
+      }),
+    ),
+  );
+  assert.deepEqual(concurrentRedemptions.map((result) => result.status), [200, 200]);
+  const stackedExpiries = await dbQuery<{ earliest: string; latest: string }>(
+    `SELECT MIN(expires_at)::text AS earliest, MAX(expires_at)::text AS latest
+     FROM subscriptions
+     WHERE user_id = $1 AND status = 'active'`,
+    [viewer.userId],
+  );
+  const expirySpanMs =
+    Date.parse(stackedExpiries.rows[0].latest) - Date.parse(stackedExpiries.rows[0].earliest);
+  assert.ok(expirySpanMs >= 59 * 24 * 60 * 60 * 1000, 'concurrent grants must stack at least 60 days');
+
   // A missing device identity must not pass playback request validation.
   const missingDevice = await api('POST', '/api/v1/playback/authorize', {
     token: viewer.token,
