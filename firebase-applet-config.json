@@ -1,12 +1,12 @@
 {
-  "projectId": "my-project-1603656799827",
-  "appId": "1:336220496439:web:88b8a4cdd57ec3aa6955b2",
-  "apiKey": "AIzaSyDkbcRNp1SQhz31ofvNZb2ZJSt4G-umKx0",
-  "authDomain": "my-project-1603656799827.firebaseapp.com",
-  "firestoreDatabaseId": "ai-studio-76685e21-5062-4043-8dcb-2e8956d14e1c",
-  "storageBucket": "my-project-1603656799827.firebasestorage.app",
-  "messagingSenderId": "336220496439",
-  "measurementId": "",
-  "oAuthClientId": "336220496439-cqljtm17val9fr3jf4g9fg8kbiu1p2bp.apps.googleusercontent.com",
+  "projectId": "streamx-platform",
+  "appId": "1:297628125757:web:21634d5a2548eb45fe7854",
+  "apiKey": "AIzaSyALQ3FIx1zg9QddmOPEVTH7R_i5meIt1RA",
+  "authDomain": "streamx-platform.firebaseapp.com",
+  "firestoreDatabaseId": "(default)",
+  "storageBucket": "streamx-platform.firebasestorage.app",
+  "messagingSenderId": "297628125757",
+  "measurementId": "G-7LKZL70MCR",
+  "oAuthClientId": "297628125757-lksvt8vbv2leh8p7mssc83q1qggqj1.apps.googleusercontent.com",
   "recaptchaSiteKey": ""
 }
