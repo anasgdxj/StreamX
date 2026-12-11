@@ -59,7 +59,7 @@ export function assertProductionConfiguration(): void {
   if (emailPasswordAuthMode === 'true') {
     if (!process.env.RESEND_API_KEY?.trim()) missing.push('RESEND_API_KEY');
     const emailFrom = process.env.STREAMX_EMAIL_FROM?.trim() || '';
-    if (!/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(emailFrom)) {
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailFrom)) {
       missing.push('STREAMX_EMAIL_FROM');
     }
   }
