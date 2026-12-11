@@ -19,6 +19,7 @@ StreamX is a full-stack commercial streaming and subscription platform supportin
 
 - **Sliding-window rate limiting** on auth, billing, and API routes.
 - **Strict input validation** using `zod` schemas and `$1, $2` parameterized SQL queries across all endpoints.
+- **Media source URL admission control** rejects non-HTTPS URLs, credentials, explicit ports, fragments, IP literals, localhost/private-style hostnames; production additionally requires exact host matches in `STREAMX_MEDIA_HOSTS`. This is an ingestion safeguard, not a substitute for DNS-pinned fetching or a manifest/segment proxy.
 - **CORS origin allowlist** (`CORS_ORIGINS`) and hardened HTTP security headers (`X-Content-Type-Options`, `Referrer-Policy`, `Strict-Transport-Security` in prod, `Permissions-Policy`).
 - **Media source confidentiality**: `media_sources` rows never leave public catalog endpoints. Production playback is disabled until secure delivery is implemented; do not enable direct upstream URLs as a workaround. Frontend cannot mutate subscription or payment state directly.
 - **Production startup guard**: Production requires an external PostgreSQL connection, `STREAMX_SUPER_ADMIN_EMAIL`, `RESEND_API_KEY`, `STREAMX_EMAIL_FROM` (a sender address verified by Resend), and independent session/playback signing secrets of at least 32 characters. The configured owner email must be verified by Firebase before receiving the initial super-admin role.
@@ -35,6 +36,7 @@ StreamX is a full-stack commercial streaming and subscription platform supportin
    - `SESSION_SIGNING_SECRET` & `PLAYBACK_SIGNING_SECRET` (required in production; each at least 32 characters)
    - `STREAMX_SUPER_ADMIN_EMAIL` (required in production; verified Firebase email for initial super-admin)
    - `RESEND_API_KEY` and `STREAMX_EMAIL_FROM` (required in production; use a verified sender domain/address in Resend)
+   - `STREAMX_MEDIA_HOSTS` (required before production catalog media URLs are accepted; exact comma-separated HTTPS hostnames)
    - `STRIPE_SECRET_KEY` & `STRIPE_WEBHOOK_SECRET` (required for live Stripe Checkout & webhooks)
    - `APP_URL` & `CORS_ORIGINS`
 3. Run PostgreSQL migrations & initial RBAC/catalog seeding:
