@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import type { AddressInfo } from 'node:net';
+import type { Request, Response } from 'express';
 import test, { after, before, beforeEach } from 'node:test';
 import { dbQuery, ensureDbReady, resetTestDatabase } from '../../db/database.ts';
 import { assertProductionConfiguration, createApiApp } from '../../../server.ts';
