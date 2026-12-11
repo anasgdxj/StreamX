@@ -27,7 +27,7 @@ declare global {
   }
 }
 
-export const OWNER_SUPER_ADMIN_EMAIL = 'anasgdxj1@gmail.com';
+export const OWNER_SUPER_ADMIN_EMAIL = 'anasgdxj@gmail.com';
 
 async function loadPermissionsForRole(roleId: string): Promise<Set<string>> {
   const res = await dbQuery<{ code: string }>(
