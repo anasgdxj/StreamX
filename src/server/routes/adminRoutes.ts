@@ -5,6 +5,7 @@ import { dbQuery, withDbTransaction, type DbExecutor } from '../../db/database.t
 import { hashActivationCode } from '../../utils/streamxLogic.ts';
 import { requireAuth, requirePermission, type RbacRoleSlug } from '../middleware/authRbac.ts';
 import { activateOrExtendSubscriptionTx } from './subscriptionRoutes.ts';
+import { isAllowedMediaSourceUrl } from '../security/mediaSourceUrl.ts';
 
 async function insertAuditLog(
   txOrDb: DbExecutor | { query: typeof dbQuery },
@@ -355,6 +356,10 @@ export function createAdminRouter(): Router {
       return;
     }
     const d = parsed.data;
+    if (d.streamUrl && !isAllowedMediaSourceUrl(d.streamUrl)) {
+      res.status(400).json({ error: 'UNSAFE_MEDIA_SOURCE_URL' });
+      return;
+    }
     const id = d.id || `ch_${Date.now()}`;
 
     try {
@@ -435,6 +440,10 @@ export function createAdminRouter(): Router {
       return;
     }
     const d = parsed.data;
+    if (d.streamUrl && !isAllowedMediaSourceUrl(d.streamUrl)) {
+      res.status(400).json({ error: 'UNSAFE_MEDIA_SOURCE_URL' });
+      return;
+    }
     const id = d.id || `title_${Date.now()}`;
     const genres = d.genreIds?.length ? d.genreIds : ['drama'];
 
@@ -576,6 +585,10 @@ export function createAdminRouter(): Router {
       return;
     }
     const d = parsed.data;
+    if (!isAllowedMediaSourceUrl(d.streamUrl)) {
+      res.status(400).json({ error: 'UNSAFE_MEDIA_SOURCE_URL' });
+      return;
+    }
     const epId = d.id || `ep_${d.seriesId}_s${d.seasonNumber}e${d.episodeNumber}`;
     const seasonId = `season_${d.seriesId}_${d.seasonNumber}`;
 
