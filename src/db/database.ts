@@ -39,7 +39,7 @@ async function getRawDriver(): Promise<{ kind: 'pg'; pool: Pool } | { kind: 'pgl
           connectionString: process.env.DATABASE_URL.trim(),
           max: 15,
           idleTimeoutMillis: 30_000,
-          ssl: process.env.PGSSL === 'true' ? { rejectUnauthorized: true } : false,
+          ssl: process.env.PGSSL?.trim().toLowerCase() === 'true' ? { rejectUnauthorized: true } : false,
         });
       } else {
         pgPool = new Pool({
@@ -50,7 +50,7 @@ async function getRawDriver(): Promise<{ kind: 'pg'; pool: Pool } | { kind: 'pgl
           database: process.env.PGDATABASE!.trim(),
           max: 15,
           idleTimeoutMillis: 30_000,
-          ssl: process.env.PGSSL === 'true' ? { rejectUnauthorized: true } : false,
+          ssl: process.env.PGSSL?.trim().toLowerCase() === 'true' ? { rejectUnauthorized: true } : false,
         });
       }
     }
