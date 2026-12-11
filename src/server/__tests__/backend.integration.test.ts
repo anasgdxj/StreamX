@@ -446,7 +446,23 @@ test('Subscriptions, Activation Codes, Expired/Cancelled blocking, and Device Li
   assert.equal(redeem2.status, 400);
   assert.equal(redeem2.json.error, 'CODE_ALREADY_USED');
 
-  // Playback now authorized for paid content
+  // A missing device identity must not pass playback request validation.
+  const missingDevice = await api('POST', '/api/v1/playback/authorize', {
+    token: viewer.token,
+    body: { targetType: 'channel', targetId: 'ch_arabia_cinema' },
+  });
+  assert.equal(missingDevice.status, 400);
+  assert.equal(missingDevice.json.error, 'INVALID_PLAYBACK_REQUEST');
+
+  // A client-supplied but unregistered device must not consume an entitlement.
+  const unregisteredDevice = await api('POST', '/api/v1/playback/authorize', {
+    token: viewer.token,
+    body: { targetType: 'channel', targetId: 'ch_arabia_cinema', deviceId: 'unregistered-tv' },
+  });
+  assert.equal(unregisteredDevice.status, 403);
+  assert.equal(unregisteredDevice.json.error, 'DEVICE_NOT_REGISTERED');
+
+  // Playback now authorized only for the registered device.
   const paidPlay = await api('POST', '/api/v1/playback/authorize', {
     token: viewer.token,
     body: { targetType: 'channel', targetId: 'ch_arabia_cinema', deviceId: `dev-${'subviewer@streamx.test'}` },
