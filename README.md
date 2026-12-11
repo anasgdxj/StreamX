@@ -34,7 +34,8 @@ StreamX is a full-stack commercial streaming and subscription platform supportin
    ```
 2. Configure environment variables (see `.env.example`):
    - `DATABASE_URL` or `PGHOST`/`PGPORT`/`PGUSER`/`PGPASSWORD`/`PGDATABASE` (required in production; local embedded PostgreSQL is development/test only)
-   - `PGSSL=true` (required in production; PostgreSQL TLS certificate verification remains enabled)
+   - `PGSSL=true` (required in production; database traffic remains encrypted). Keep `PGSSL_REJECT_UNAUTHORIZED=true` for externally trusted certificates. For Render internal PostgreSQL URLs that use self-signed private-network TLS certificates, set `PGSSL_REJECT_UNAUTHORIZED=false`; TLS remains enabled, but the certificate identity is not verified.
+  - `FIREBASE_PROJECT_ID` (Firebase project used by the Admin SDK; set this to the same project used by the browser Firebase config).
    - `SESSION_SIGNING_SECRET` & `PLAYBACK_SIGNING_SECRET` (required in production; each at least 32 characters)
    - `STREAMX_SUPER_ADMIN_EMAIL` (required in production; verified Firebase email for initial super-admin)
    - `RESEND_API_KEY` and `STREAMX_EMAIL_FROM` (required in production; use a verified sender domain/address in Resend)
