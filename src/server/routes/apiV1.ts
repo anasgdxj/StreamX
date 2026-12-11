@@ -847,6 +847,7 @@ export function createApiV1Router(): Router {
         streamType: resolvedType,
         streamUrl: resolvedUrl,
         playbackToken,
+        sessionId,
         expiresAt,
         licenseHolder,
         resumePositionSeconds,
