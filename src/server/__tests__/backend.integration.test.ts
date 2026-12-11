@@ -728,6 +728,24 @@ test('Subscriptions, Activation Codes, Expired/Cancelled blocking, and Device Li
   const rejectedRegistration = concurrentRegistrations.find((result) => result.status === 403);
   assert.equal(rejectedRegistration?.json.error, 'DEVICE_LIMIT_REACHED');
 
+  // Password login must not bypass the same plan device limit.
+  const overLimitLogin = await api('POST', '/api/v1/auth/login', {
+    body: {
+      email: 'subviewer@streamx.test',
+      password: 'ViewerPass!2026',
+      deviceId: 'login-bypass-third-device',
+      deviceName: 'Extra Android TV',
+      platform: 'android_tv',
+    },
+  });
+  assert.equal(overLimitLogin.status, 403);
+  assert.equal(overLimitLogin.json.error, 'DEVICE_LIMIT_REACHED');
+  const registeredDeviceCount = await dbQuery<{ count: number }>(
+    'SELECT COUNT(*)::int AS count FROM user_devices WHERE user_id = $1',
+    [viewer.userId],
+  );
+  assert.equal(registeredDeviceCount.rows[0].count, 2);
+
   // Expired subscription blocks playback
   await dbQuery(`UPDATE subscriptions SET expires_at = NOW() - INTERVAL '1 day' WHERE user_id = $1`, [
     viewer.userId,
