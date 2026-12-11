@@ -197,19 +197,19 @@ export function createAccountRouter(): Router {
     const userId = req.principal!.userId;
     const isAdminRole = req.principal!.permissions.has('admin:access');
     try {
+      // Resolve the plan before opening the transaction; do not issue nested
+      // database-pool queries while holding a transaction connection.
+      const subSummary = isAdminRole ? null : await getActiveSubscriptionSummary(userId);
       const registration = await withDbTransaction(async (tx) => {
         // Serialize registrations per account so concurrent requests cannot
         // exceed the plan's device limit.
         await tx.query('SELECT id FROM users WHERE id = $1 FOR UPDATE', [userId]);
 
-        if (!isAdminRole) {
-          const [devRes, subSummary] = await Promise.all([
-            tx.query<{ device_id: string }>(
-              'SELECT device_id FROM user_devices WHERE user_id = $1',
-              [userId],
-            ),
-            getActiveSubscriptionSummary(userId),
-          ]);
+        if (!isAdminRole && subSummary) {
+          const devRes = await tx.query<{ device_id: string }>(
+            'SELECT device_id FROM user_devices WHERE user_id = $1',
+            [userId],
+          );
           const existingIds = devRes.rows.map((d) => d.device_id);
           if (!canAuthorizeDevice(existingIds, parsed.data.deviceId, subSummary.maxDevices)) {
             return { allowed: false as const, maxDevices: subSummary.maxDevices };
