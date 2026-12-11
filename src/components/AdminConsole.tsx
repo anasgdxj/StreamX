@@ -315,7 +315,15 @@ export function AdminConsole({ onExitAdmin }: { onExitAdmin: () => void }) {
   ];
 
   const visibleTabs = navTabs.filter((n) => n.show);
-  const activeSubscribersCount = users.filter((u) => u.subscriptionStatus === 'active').length;
+  const activeSubscribersCount = users.filter((u) => {
+    if (u.role !== 'user' || u.status !== 'active' || u.subscriptionStatus !== 'active') return false;
+    if (u.subscriptionExpiresAt == null) return false;
+    const expiresAt =
+      typeof u.subscriptionExpiresAt === 'number'
+        ? u.subscriptionExpiresAt
+        : Date.parse(u.subscriptionExpiresAt);
+    return Number.isFinite(expiresAt) && expiresAt > Date.now();
+  }).length;
 
   return (
     <div className="min-h-screen bg-[#07080A] text-[#F4F5F7] flex flex-col lg:flex-row">
@@ -387,11 +395,11 @@ export function AdminConsole({ onExitAdmin }: { onExitAdmin: () => void }) {
         {tab === 'overview' && (
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
             {[
-              { label: 'Registered Users', val: users.length },
+              { label: 'Registered Accounts', val: users.length },
               { label: 'Active Subscribers', val: activeSubscribersCount },
               { label: 'Live Channels', val: catalog.channels.length },
               { label: 'Movies & Series', val: catalog.titles.length },
-              { label: 'Protected Stream Sources', val: mediaSources.length },
+              { label: 'Registered Stream Sources', val: mediaSources.length },
               { label: 'Activation Vouchers', val: codes.length },
               { label: 'Verified Payments', val: payments.length },
               { label: 'Audit Events', val: auditLogs.length },
