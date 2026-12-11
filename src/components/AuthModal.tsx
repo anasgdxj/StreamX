@@ -7,11 +7,13 @@ type AuthMode = 'signin' | 'register' | 'verify' | 'forgot';
 export function AuthModal() {
   const {
     t,
+    lang,
     authModalOpen,
     closeAuthModal,
     loginWithEmail,
     registerWithEmail,
     verifyEmailToken,
+    resendVerificationEmail,
     requestPasswordReset,
     confirmPasswordReset,
     signInWithGoogleAccount,
@@ -86,6 +88,26 @@ export function AuthModal() {
       setMode('signin');
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Verification failed');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleResendVerification = async () => {
+    resetMessages();
+    setBusy(true);
+    try {
+      const res = await resendVerificationEmail(email);
+      if (res.devVerificationToken) setToken(res.devVerificationToken);
+      setInfoMsg(
+        lang === 'ar'
+          ? 'أرسلنا رمز تأكيد جديد إلى بريدك الإلكتروني.'
+          : lang === 'tr'
+            ? 'Yeni doğrulama kodu e-posta adresinize gönderildi.'
+            : 'A new verification code has been sent to your email.',
+      );
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Email delivery failed');
     } finally {
       setBusy(false);
     }
@@ -329,6 +351,14 @@ export function AuthModal() {
                 className="w-full py-2.5 bg-[#E5A93B] text-[#07080A] text-sm font-bold rounded-lg hover:bg-[#F0B94E] disabled:opacity-50 cursor-pointer"
               >
                 {t.auth.submitVerifyEmail}
+              </button>
+              <button
+                type="button"
+                disabled={busy || !email.trim()}
+                onClick={() => void handleResendVerification()}
+                className="w-full py-2 text-xs font-semibold text-[#E5A93B] hover:text-[#F0B94E] disabled:opacity-50 cursor-pointer"
+              >
+                {lang === 'ar' ? 'إعادة إرسال رمز التأكيد' : lang === 'tr' ? 'Doğrulama kodunu yeniden gönder' : 'Resend verification code'}
               </button>
             </form>
           )}
