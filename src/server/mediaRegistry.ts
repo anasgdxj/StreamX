@@ -146,6 +146,7 @@ export function signPlaybackSession(payload: {
   targetId: string;
   deviceId: string;
   expiresAt: number;
+  sessionId: string;
 }): string {
   const now = Date.now();
   if (
@@ -153,6 +154,7 @@ export function signPlaybackSession(payload: {
     !TARGET_TYPES.has(payload.targetType) ||
     !TARGET_ID_PATTERN.test(payload.targetId) ||
     !payload.deviceId || payload.deviceId.length > 128 ||
+    !/^[a-f0-9-]{36}$/i.test(payload.sessionId) ||
     !Number.isSafeInteger(payload.expiresAt) ||
     payload.expiresAt <= now ||
     payload.expiresAt > now + MAX_PLAYBACK_TTL_MS
@@ -170,6 +172,7 @@ export function verifyPlaybackToken(token: string): {
   targetId: string;
   deviceId: string;
   expiresAt: number;
+  sessionId: string;
 } | null {
   if (typeof token !== 'string' || token.length > 2048) return null;
   const parts = token.split('.');
@@ -192,6 +195,7 @@ export function verifyPlaybackToken(token: string): {
       targetId?: string;
       deviceId?: string;
       expiresAt?: number;
+      sessionId?: string;
     };
     if (
       typeof parsed.uid !== 'string' ||
@@ -206,6 +210,8 @@ export function verifyPlaybackToken(token: string): {
       parsed.deviceId.length > 128 ||
       typeof parsed.expiresAt !== 'number' ||
       !Number.isSafeInteger(parsed.expiresAt) ||
+      typeof parsed.sessionId !== 'string' ||
+      !/^[a-f0-9-]{36}$/i.test(parsed.sessionId) ||
       parsed.expiresAt <= Date.now() ||
       parsed.expiresAt > Date.now() + MAX_PLAYBACK_TTL_MS
     ) {
@@ -217,6 +223,7 @@ export function verifyPlaybackToken(token: string): {
       targetId: parsed.targetId,
       deviceId: parsed.deviceId || 'web',
       expiresAt: parsed.expiresAt,
+      sessionId: parsed.sessionId,
     };
   } catch {
     return null;
