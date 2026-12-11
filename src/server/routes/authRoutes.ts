@@ -191,7 +191,7 @@ export function createAuthRouter(): Router {
           `SELECT id, user_id, expires_at, used_at
            FROM auth_tokens
            WHERE token_hash = $1 AND purpose = 'email_verify'
-           LIMIT 1`,
+           LIMIT 1 FOR UPDATE`,
           [tokenHash],
         );
         const tok = tokRes.rows[0];
@@ -501,7 +501,7 @@ export function createAuthRouter(): Router {
           `SELECT id, user_id, expires_at, used_at
            FROM auth_tokens
            WHERE token_hash = $1 AND purpose = 'password_reset'
-           LIMIT 1`,
+           LIMIT 1 FOR UPDATE`,
           [tokenHash],
         );
         const tok = tokRes.rows[0];
