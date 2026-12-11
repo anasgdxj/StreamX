@@ -6,6 +6,7 @@ import { dbQuery, ensureDbReady, resetTestDatabase } from '../../db/database.ts'
 import { createApiApp } from '../../../server.ts';
 import { resetAllRateLimiters } from '../middleware/security.ts';
 import { setAuthEmailTransportForTests } from '../services/emailService.ts';
+import { signPlaybackSession, verifyPlaybackToken } from '../mediaRegistry.ts';
 import {
   setPaymentProviderForTests,
   type CheckoutSessionRequest,
@@ -20,6 +21,45 @@ process.env.PLAYBACK_SIGNING_SECRET = 'test-playback-secret-phase2-32chars';
 
 let baseUrl = '';
 let closeServer: () => Promise<void>;
+
+
+test('Playback token claims are bounded and production requires a configured signing secret', () => {
+  const now = Date.now();
+  const valid = {
+    uid: 'user-1',
+    targetType: 'movie',
+    targetId: 'title_demo_1',
+    deviceId: 'device-1',
+    expiresAt: now + 60_000,
+  };
+
+  const token = signPlaybackSession(valid);
+  assert.equal(verifyPlaybackToken(token)?.targetId, valid.targetId);
+  assert.equal(verifyPlaybackToken(token + 'tamper'), null);
+  assert.equal(verifyPlaybackToken('x'.repeat(2049)), null);
+
+  assert.throws(
+    () => signPlaybackSession({ ...valid, targetType: 'external' }),
+    /INVALID_PLAYBACK_SESSION_CLAIMS/,
+  );
+  assert.throws(
+    () => signPlaybackSession({ ...valid, expiresAt: now + 3 * 60 * 60 * 1000 }),
+    /INVALID_PLAYBACK_SESSION_CLAIMS/,
+  );
+
+  const previousNodeEnv = process.env.NODE_ENV;
+  const previousSecret = process.env.PLAYBACK_SIGNING_SECRET;
+  try {
+    process.env.NODE_ENV = 'production';
+    delete process.env.PLAYBACK_SIGNING_SECRET;
+    assert.throws(() => signPlaybackSession(valid), /PLAYBACK_SIGNING_SECRET_NOT_CONFIGURED/);
+  } finally {
+    if (previousNodeEnv === undefined) delete process.env.NODE_ENV;
+    else process.env.NODE_ENV = previousNodeEnv;
+    if (previousSecret === undefined) delete process.env.PLAYBACK_SIGNING_SECRET;
+    else process.env.PLAYBACK_SIGNING_SECRET = previousSecret;
+  }
+});
 
 async function api(
   method: string,
