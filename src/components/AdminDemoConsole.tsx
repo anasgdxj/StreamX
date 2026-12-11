@@ -404,7 +404,7 @@ export function AdminDemoConsole({ onExit }: { onExit: () => void }) {
                 <article key={plan.name} className="rounded-2xl border border-white/[0.08] bg-[#10141A] p-5">
                   <div className="mb-4 flex items-center justify-between"><span className="text-sm font-semibold">{plan.name}</span><CreditCard className="h-4 w-4 text-[#D6A84E]" /></div>
                   <strong className="text-3xl">{plan.price}</strong><div className="mt-1 text-[10px] text-[#768293]">USD / month · DEMO</div>
-                  <div className="mt-6 flex justify-between border-t border-white/[0.07] pt-4 text-xs"><span className="text-[#8994A4]">{t.subscribers}</span><strong>{formatNumber(plan.count, locale)}</strong></div>
+                  <div className="mt-6 flex justify-between border-t border-white/[0.07] pt-4 text-xs"><span className="text-[#8994A4]">{t.metrics.subscribers}</span><strong>{formatNumber(plan.count, locale)}</strong></div>
                   <div className="mt-3 flex justify-between text-xs"><span className="text-[#8994A4]">Devices</span><strong>{plan.devices}</strong></div>
                   <div className="mt-5">{renderStatus('activeStatus')}</div>
                 </article>
