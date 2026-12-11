@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { AccountAndPlansView } from './components/AccountAndPlansView';
 import { AdminConsole } from './components/AdminConsole';
+import { AdminDemoConsole } from './components/AdminDemoConsole';
 import { AuthModal } from './components/AuthModal';
 import { CatalogBrowser } from './components/CatalogBrowser';
 import { ErrorBoundary } from './components/ErrorBoundary';
@@ -10,8 +11,14 @@ import { VideoPlayerModal, type PlayableSelection } from './components/VideoPlay
 import { AppProvider, useApp } from './context/AppContext';
 import type { Title } from './types/streamx';
 
+const ADMIN_DEMO_ENABLED = import.meta.env.VITE_STREAMX_DEMO_ADMIN === 'true';
+
 function StreamXWorkspace() {
-  const { catalog, t } = useApp();
+  const { catalog, t, lang } = useApp();
+  const [isAdminDemoRoute, setIsAdminDemoRoute] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    return ADMIN_DEMO_ENABLED && window.location.pathname === '/admin-demo';
+  });
   const [isAdminRoute, setIsAdminRoute] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
     return window.location.pathname === '/admin';
@@ -25,6 +32,7 @@ function StreamXWorkspace() {
   useEffect(() => {
     const onPopState = () => {
       setIsAdminRoute(window.location.pathname === '/admin');
+      setIsAdminDemoRoute(ADMIN_DEMO_ENABLED && window.location.pathname === '/admin-demo');
     };
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
@@ -33,6 +41,13 @@ function StreamXWorkspace() {
   const enterAdmin = () => {
     window.history.pushState({}, '', '/admin');
     setIsAdminRoute(true);
+  };
+
+  const exitAdminDemo = () => {
+    window.history.pushState({}, '', '/');
+    setIsAdminDemoRoute(false);
+    setSelectedTitleDetail(null);
+    setSection('home');
   };
 
   const exitAdmin = () => {
@@ -44,6 +59,10 @@ function StreamXWorkspace() {
 
   if (isAdminRoute) {
     return <AdminConsole onExitAdmin={exitAdmin} />;
+  }
+
+  if (isAdminDemoRoute && ADMIN_DEMO_ENABLED) {
+    return <AdminDemoConsole onExit={exitAdminDemo} />;
   }
 
   const handleNavigate = (next: AppSection) => {
@@ -115,6 +134,11 @@ function StreamXWorkspace() {
           <span>
             © {new Date().getFullYear()} StreamX · Licensed HLS & MPEG-DASH Streaming Platform
           </span>
+          {ADMIN_DEMO_ENABLED && (
+            <a href="/admin-demo" className="font-semibold text-[#E5B85E] transition hover:text-[#F4D38D]">
+              {lang === 'ar' ? 'معاينة لوحة الإدارة' : lang === 'tr' ? 'Yönetim paneli demosu' : 'Admin dashboard demo'}
+            </a>
+          )}
         </div>
       </footer>
 
