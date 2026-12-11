@@ -706,6 +706,16 @@ export function createApiV1Router(): Router {
     }
 
     const { targetType, targetId, deviceId } = parsed.data;
+
+    // The current player contract sends the upstream media URL to clients.
+    // A signed playback token alone does not protect HLS/DASH manifests or
+    // segments at the upstream host. Fail closed in production until a
+    // server-side/edge playback gateway is implemented and configured.
+    if (process.env.NODE_ENV === 'production') {
+      res.status(503).json({ error: 'SECURE_PLAYBACK_DELIVERY_NOT_CONFIGURED' });
+      return;
+    }
+
     try {
       const sourceRes = await dbQuery<{
         stream_type: 'hls' | 'dash';
