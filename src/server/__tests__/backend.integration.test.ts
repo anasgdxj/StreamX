@@ -322,7 +322,15 @@ async function api(
   } catch {
     json = { raw: text };
   }
-  return { status: res.status, json };
+  return {
+    status: res.status,
+    json,
+    headers: {
+      cacheControl: res.headers.get('cache-control'),
+      pragma: res.headers.get('pragma'),
+      referrerPolicy: res.headers.get('referrer-policy'),
+    },
+  };
 }
 
 async function registerAndLogin(email: string, password = 'StrongPass!2026', displayName = 'StreamX User') {
@@ -1077,6 +1085,8 @@ test('Phase 3 APIs: EPG schedules, title details + seasons + similar, lastChanne
   const playbackToken = String(playRes.json.playbackToken);
   const validVerify = await api('GET', `/api/v1/playback/verify-token?token=${encodeURIComponent(playbackToken)}`);
   assert.equal(validVerify.status, 200);
+  assert.match(String(validVerify.headers.cacheControl), /no-store/);
+  assert.equal(validVerify.headers.referrerPolicy, 'no-referrer');
   assert.equal(validVerify.json.valid, true);
   assert.equal(validVerify.json.targetId, 'title_big_buck_family');
 
@@ -1096,6 +1106,7 @@ test('Production playback authorization fails closed before exposing any upstrea
       },
     });
     assert.equal(response.status, 503);
+    assert.match(String(response.headers.cacheControl), /no-store/);
     assert.equal(response.json.error, 'SECURE_PLAYBACK_DELIVERY_NOT_CONFIGURED');
     assert.equal(JSON.stringify(response.json).includes('https://'), false);
     assert.equal(JSON.stringify(response.json).includes('.m3u8'), false);
