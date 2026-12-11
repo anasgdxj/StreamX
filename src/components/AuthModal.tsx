@@ -72,7 +72,19 @@ export function AuthModal() {
       }
       setMode('verify');
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Registration failed');
+      const code = err instanceof Error ? err.message : 'REGISTRATION_FAILED';
+      if (code === 'EMAIL_DELIVERY_UNAVAILABLE') {
+        setMode('verify');
+        setErrorMsg(
+          lang === 'ar'
+            ? 'تم إنشاء الحساب، لكن تعذّر إرسال الرسالة. استخدم إعادة إرسال رمز التأكيد.'
+            : lang === 'tr'
+              ? 'Hesap oluşturuldu ancak e-posta gönderilemedi. Doğrulama kodunu yeniden gönderin.'
+              : 'Your account was created, but the email could not be delivered. Use Resend verification code.',
+        );
+      } else {
+        setErrorMsg(code);
+      }
     } finally {
       setBusy(false);
     }
