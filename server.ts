@@ -50,6 +50,7 @@ export function assertProductionConfiguration(): void {
     return value.length < 32;
   });
 
+  if (process.env.PGSSL?.trim().toLowerCase() !== 'true') missing.push('PGSSL=true');
   if (!process.env.RESEND_API_KEY?.trim()) missing.push('RESEND_API_KEY');
   const emailFrom = process.env.STREAMX_EMAIL_FROM?.trim() || '';
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailFrom)) {
