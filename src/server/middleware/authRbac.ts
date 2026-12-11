@@ -36,7 +36,7 @@ export function isEligibleFirebaseIdentity(identity: {
     typeof identity.uid === 'string' &&
     identity.uid.trim().length > 0 &&
     typeof identity.email === 'string' &&
-    /^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(identity.email.trim()) &&
+    /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(identity.email.trim()) &&
     identity.email_verified === true
   );
 }
