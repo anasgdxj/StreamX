@@ -15,6 +15,7 @@ import {
 } from 'firebase/firestore';
 import type { User } from 'firebase/auth';
 import { db } from '../lib/firebase';
+import { apiFetch } from '../lib/apiClient';
 import { handleFirestoreError, OperationType } from '../lib/firestoreErrors';
 import {
   DEFAULT_CATEGORIES,
@@ -930,7 +931,7 @@ export async function adminFetchDashboardData(): Promise<{
 
 export async function fetchTitleEpisodes(titleId: string): Promise<Episode[]> {
   try {
-    const res = await fetch(`/api/v1/titles/${encodeURIComponent(titleId)}/episodes`);
+    const res = await apiFetch(`/api/v1/titles/${encodeURIComponent(titleId)}/episodes`);
     if (!res.ok) return DEFAULT_EPISODES[titleId] ?? [];
     const data = (await res.json()) as { episodes?: Episode[] };
     return data.episodes ?? [];
