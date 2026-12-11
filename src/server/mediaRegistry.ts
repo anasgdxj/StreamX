@@ -120,9 +120,17 @@ const LICENSED_OPEN_STREAMS: Record<string, ServerStreamEntry> = {
 };
 
 const fallbackSigningSecret = crypto.randomBytes(32).toString('hex');
+const MAX_PLAYBACK_TTL_MS = 2 * 60 * 60 * 1000;
+const TARGET_TYPES = new Set(['channel', 'movie', 'episode']);
+const TARGET_ID_PATTERN = /^[a-zA-Z0-9_-]{1,128}$/;
 
 function getSigningSecret(): string {
-  return process.env.PLAYBACK_SIGNING_SECRET?.trim() || fallbackSigningSecret;
+  const configured = process.env.PLAYBACK_SIGNING_SECRET?.trim();
+  if (configured && configured.length >= 32) return configured;
+  if (process.env.NODE_ENV === 'production') {
+    throw new Error('PLAYBACK_SIGNING_SECRET_NOT_CONFIGURED');
+  }
+  return fallbackSigningSecret;
 }
 
 export function getServerStreamFallback(
@@ -139,6 +147,18 @@ export function signPlaybackSession(payload: {
   deviceId: string;
   expiresAt: number;
 }): string {
+  const now = Date.now();
+  if (
+    !payload.uid || payload.uid.length > 256 ||
+    !TARGET_TYPES.has(payload.targetType) ||
+    !TARGET_ID_PATTERN.test(payload.targetId) ||
+    !payload.deviceId || payload.deviceId.length > 128 ||
+    !Number.isSafeInteger(payload.expiresAt) ||
+    payload.expiresAt <= now ||
+    payload.expiresAt > now + MAX_PLAYBACK_TTL_MS
+  ) {
+    throw new Error('INVALID_PLAYBACK_SESSION_CLAIMS');
+  }
   const encoded = Buffer.from(JSON.stringify(payload)).toString('base64url');
   const sig = crypto.createHmac('sha256', getSigningSecret()).update(encoded).digest('base64url');
   return `${encoded}.${sig}`;
@@ -151,6 +171,7 @@ export function verifyPlaybackToken(token: string): {
   deviceId: string;
   expiresAt: number;
 } | null {
+  if (typeof token !== 'string' || token.length > 2048) return null;
   const parts = token.split('.');
   if (parts.length !== 2) return null;
   const [encoded, sig] = parts;
@@ -173,11 +194,19 @@ export function verifyPlaybackToken(token: string): {
       expiresAt?: number;
     };
     if (
-      !parsed.uid ||
-      !parsed.targetType ||
-      !parsed.targetId ||
-      typeof parsed.expiresAt !== 'number' ||
-      parsed.expiresAt <= Date.now()
+      typeof parsed.uid !== 'string' ||
+      parsed.uid.length === 0 ||
+      parsed.uid.length > 256 ||
+      typeof parsed.targetType !== 'string' ||
+      !TARGET_TYPES.has(parsed.targetType) ||
+      typeof parsed.targetId !== 'string' ||
+      !TARGET_ID_PATTERN.test(parsed.targetId) ||
+      typeof parsed.deviceId !== 'string' ||
+      parsed.deviceId.length === 0 ||
+      parsed.deviceId.length > 128 ||
+      !Number.isSafeInteger(parsed.expiresAt) ||
+      parsed.expiresAt <= Date.now() ||
+      parsed.expiresAt > Date.now() + MAX_PLAYBACK_TTL_MS
     ) {
       return null;
     }
