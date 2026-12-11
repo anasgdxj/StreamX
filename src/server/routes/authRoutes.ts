@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { dbQuery, withDbTransaction } from '../../db/database.ts';
 import { requireAuth, type RbacRoleSlug } from '../middleware/authRbac.ts';
 import { createRateLimiter } from '../middleware/security.ts';
+import { sendAuthEmail } from '../services/emailService.ts';
 import {
   generateRandomToken,
   hashPassword,
@@ -150,12 +151,20 @@ export function createAuthRouter(): Router {
         );
       });
 
+      const emailSent = await sendAuthEmail({
+        to: email,
+        token: rawVerifyToken,
+        purpose: 'verify_email',
+        language: preferredLang,
+      });
+
       const responsePayload: Record<string, unknown> = {
         ok: true,
         userId,
         email,
         emailVerified: false,
         verificationRequired: true,
+        emailSent,
       };
       if (process.env.NODE_ENV !== 'production') {
         responsePayload.devVerificationToken = rawVerifyToken;
@@ -202,6 +211,56 @@ export function createAuthRouter(): Router {
     } catch (err) {
       console.error('Email verification error:', err);
       res.status(500).json({ error: 'EMAIL_VERIFICATION_FAILED' });
+    }
+  });
+
+  // POST /api/v1/auth/resend-verification
+  router.post('/resend-verification', authRateLimit, async (req, res) => {
+    const parsed = forgotPasswordSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'INVALID_EMAIL' });
+      return;
+    }
+    const email = parsed.data.email.toLowerCase();
+    try {
+      const userRes = await dbQuery<{ id: string; email_verified: boolean; preferred_lang: 'ar' | 'en' | 'tr' | null }>(
+        `SELECT u.id, u.email_verified, up.preferred_lang
+         FROM users u LEFT JOIN user_profiles up ON up.user_id = u.id
+         WHERE LOWER(u.email) = $1 LIMIT 1`,
+        [email],
+      );
+      const user = userRes.rows[0];
+      if (!user || user.email_verified) {
+        res.json({ ok: true });
+        return;
+      }
+      const rawToken = generateRandomToken('ev_');
+      const tokenHash = sha256Hex(rawToken);
+      const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
+      await withDbTransaction(async (tx) => {
+        await tx.query(
+          `UPDATE auth_tokens SET used_at = NOW()
+           WHERE user_id = $1 AND purpose = 'email_verify' AND used_at IS NULL`,
+          [user.id],
+        );
+        await tx.query(
+          `INSERT INTO auth_tokens (id, user_id, purpose, token_hash, expires_at)
+           VALUES ($1, $2, 'email_verify', $3, $4)`,
+          [`tok_${crypto.randomUUID()}`, user.id, tokenHash, expiresAt],
+        );
+      });
+      const emailSent = await sendAuthEmail({
+        to: email,
+        token: rawToken,
+        purpose: 'verify_email',
+        language: user.preferred_lang || 'ar',
+      });
+      const payload: Record<string, unknown> = { ok: true, emailSent };
+      if (process.env.NODE_ENV !== 'production') payload.devVerificationToken = rawToken;
+      res.json(payload);
+    } catch (err) {
+      console.error('Verification email delivery failed');
+      res.status(503).json({ error: 'EMAIL_DELIVERY_UNAVAILABLE' });
     }
   });
 
@@ -284,6 +343,11 @@ export function createAuthRouter(): Router {
           return;
         }
         res.status(401).json({ error: 'INVALID_EMAIL_OR_PASSWORD' });
+        return;
+      }
+
+      if (!user.email_verified) {
+        res.status(403).json({ error: 'EMAIL_NOT_VERIFIED' });
         return;
       }
 
@@ -390,11 +454,24 @@ export function createAuthRouter(): Router {
         const rawResetToken = generateRandomToken('pr_');
         const tokenHash = sha256Hex(rawResetToken);
         const expiresAt = new Date(Date.now() + 20 * 60 * 1000).toISOString();
-        await dbQuery(
-          `INSERT INTO auth_tokens (id, user_id, purpose, token_hash, expires_at)
-           VALUES ($1, $2, 'password_reset', $3, $4)`,
-          [`tok_${crypto.randomUUID()}`, user.id, tokenHash, expiresAt],
-        );
+        await withDbTransaction(async (tx) => {
+          await tx.query(
+            `UPDATE auth_tokens SET used_at = NOW()
+             WHERE user_id = $1 AND purpose = 'password_reset' AND used_at IS NULL`,
+            [user.id],
+          );
+          await tx.query(
+            `INSERT INTO auth_tokens (id, user_id, purpose, token_hash, expires_at)
+             VALUES ($1, $2, 'password_reset', $3, $4)`,
+            [`tok_${crypto.randomUUID()}`, user.id, tokenHash, expiresAt],
+          );
+        });
+        await sendAuthEmail({
+          to: email,
+          token: rawResetToken,
+          purpose: 'password_reset',
+          language: 'en',
+        });
         if (process.env.NODE_ENV !== 'production') {
           payload.devResetToken = rawResetToken;
         }
