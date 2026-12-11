@@ -11,7 +11,7 @@ export function getMemorySessionToken(): string | null {
   return memorySessionToken;
 }
 
-const API_BASE_URL = (import.meta.env.VITE_STREAMX_API_BASE_URL as string | undefined)?.trim().replace(/\\/+$/, '') || '';
+const API_BASE_URL = (import.meta.env.VITE_STREAMX_API_BASE_URL as string | undefined)?.trim().replace(/\/+$/, '') || '';
 
 export function apiUrl(input: string): string {
   if (!input.startsWith('/api/')) return input;
