@@ -435,7 +435,7 @@ test('Auth: registration, email verification, 5-attempt brute-force lockout, and
 
   // New password logs in cleanly
   const newLogin = await api('POST', '/api/v1/auth/login', {
-    body: { email: 'viewer@streamx.test', password: 'RotatedPass!2026', deviceId: 'dev-fresh' },
+    body: { email: 'viewer@streamx.test', password: 'RotatedPass!2026', deviceId: 'dev-viewer@streamx.test' },
   });
   assert.equal(newLogin.status, 200);
   assert.equal(String((newLogin.json.user as Record<string, unknown>).uid), userId);
