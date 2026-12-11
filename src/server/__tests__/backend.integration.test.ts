@@ -182,6 +182,7 @@ test('Auth email delivery: verification and password reset codes are sent throug
     assert.equal(delivered.length, 1);
     assert.match(delivered[0].subject, /Verify your email/);
     assert.match(delivered[0].text, /24 hours/);
+    assert.ok(delivered[0].text.includes('\n\n'), 'verification email text should separate paragraphs');
 
     const verifyToken = String(reg.json.devVerificationToken || '');
     assert.ok(verifyToken.length >= 16);
