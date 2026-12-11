@@ -276,7 +276,7 @@ export function createAdminRouter(): Router {
             : Promise.resolve({ rows: [{ count: null as unknown as number }], rowCount: 1 }),
           perms.has('users:read')
             ? dbQuery<{ count: string | number }>(
-                "SELECT COUNT(DISTINCT u.id)::int AS count FROM users u JOIN roles r ON r.id = u.role_id JOIN subscriptions s ON s.user_id = u.id WHERE r.slug = 'user' AND u.status = 'active' AND s.status = 'active' AND s.expires_at > NOW()",
+                "SELECT COUNT(DISTINCT u.id)::int AS count FROM users u JOIN roles r ON r.id = u.role_id JOIN subscriptions s ON s.user_id = u.id WHERE r.slug = 'user' AND u.status = 'active' AND s.status = 'active' AND s.starts_at <= NOW() AND s.expires_at > NOW()",
               )
             : Promise.resolve({ rows: [{ count: null as unknown as number }], rowCount: 1 }),
           dbQuery<{ count: string | number }>('SELECT COUNT(*)::int AS count FROM channels WHERE is_active = TRUE'),
