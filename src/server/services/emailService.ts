@@ -93,7 +93,7 @@ export async function sendAuthEmail(input: AuthEmailInput): Promise<boolean> {
         const token = escapeHtml(input.token);
         return {
           subject: copy.subject,
-          text: [copy.title, copy.intro, input.token, copy.expiry, copy.ignore].join('\\n\\n'),
+          text: [copy.title, copy.intro, input.token, copy.expiry, copy.ignore].join('\n\n'),
           html: `<!doctype html><html lang="${input.language}"><body style="margin:0;padding:32px;background:#090b10;color:#f4f5f7;font-family:Arial,sans-serif"><main style="max-width:520px;margin:auto;padding:32px;border:1px solid #30343d;border-radius:16px;background:#11151c"><h1 style="font-size:24px">${copy.title}</h1><p>${copy.intro}</p><div style="margin:28px 0;padding:18px;text-align:center;border-radius:10px;background:#07080a;color:#e5a93b;font-size:26px;font-weight:700;letter-spacing:2px;word-break:break-all">${token}</div><p>${copy.expiry}</p><p style="color:#9aa2b1;font-size:13px">${copy.ignore}</p><p style="margin-top:28px;color:#9aa2b1;font-size:12px">StreamX</p></main></body></html>`,
         };
       })(),
@@ -113,7 +113,7 @@ export async function sendAuthEmail(input: AuthEmailInput): Promise<boolean> {
   const copy = getCopy(input.purpose, input.language);
   const safeToken = escapeHtml(input.token);
   const html = `<!doctype html><html lang="${input.language}"><body style="margin:0;padding:32px;background:#090b10;color:#f4f5f7;font-family:Arial,sans-serif"><main style="max-width:520px;margin:auto;padding:32px;border:1px solid #30343d;border-radius:16px;background:#11151c"><h1 style="font-size:24px">${copy.title}</h1><p>${copy.intro}</p><div style="margin:28px 0;padding:18px;text-align:center;border-radius:10px;background:#07080a;color:#e5a93b;font-size:26px;font-weight:700;letter-spacing:2px;word-break:break-all">${safeToken}</div><p>${copy.expiry}</p><p style="color:#9aa2b1;font-size:13px">${copy.ignore}</p><p style="margin-top:28px;color:#9aa2b1;font-size:12px">StreamX</p></main></body></html>`;
-  const text = [copy.title, copy.intro, input.token, copy.expiry, copy.ignore].join('\\n\\n');
+  const text = [copy.title, copy.intro, input.token, copy.expiry, copy.ignore].join('\n\n');
 
   const response = await fetch('https://api.resend.com/emails', {
     method: 'POST',
