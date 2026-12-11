@@ -5,7 +5,7 @@ import type { Request, Response } from 'express';
 import test, { after, before, beforeEach } from 'node:test';
 import { dbQuery, ensureDbReady, resetTestDatabase } from '../../db/database.ts';
 import { assertProductionConfiguration, createApiApp } from '../../../server.ts';
-import { createRateLimiter, resetAllRateLimiters } from '../middleware/security.ts';
+import { createRateLimiter, resetAllRateLimiters, strictCorsMiddleware } from '../middleware/security.ts';
 import { isEligibleFirebaseIdentity } from '../middleware/authRbac.ts';
 import { setAuthEmailTransportForTests } from '../services/emailService.ts';
 import { signPlaybackSession, verifyPlaybackToken } from '../mediaRegistry.ts';
@@ -25,6 +25,52 @@ process.env.PLAYBACK_SIGNING_SECRET = 'test-playback-secret-phase2-32chars';
 let baseUrl = '';
 let closeServer: () => Promise<void>;
 
+
+test('Production CORS does not trust request or forwarded host headers', () => {
+  const keys = ['NODE_ENV', 'APP_URL', 'CORS_ORIGINS'] as const;
+  const previous = new Map(keys.map((key) => [key, process.env[key]]));
+  try {
+    process.env.NODE_ENV = 'production';
+    process.env.APP_URL = 'https://streamx.example.com';
+    process.env.CORS_ORIGINS = 'https://tv.example.com';
+
+    const run = (origin: string) => {
+      let statusCode = 200;
+      const headers = new Map<string, string>();
+      const req = {
+        headers: { origin, 'x-forwarded-host': 'attacker.example.com' },
+        method: 'GET',
+        get: (name: string) => (name === 'host' ? 'streamx.example.com' : undefined),
+      } as unknown as Request;
+      const res = {
+        setHeader: (name: string, value: string) => headers.set(name, value),
+        status(code: number) {
+          statusCode = code;
+          return this;
+        },
+        json: () => undefined,
+      } as unknown as Response;
+      let nextCalled = false;
+      strictCorsMiddleware(req, res, () => {
+        nextCalled = true;
+      });
+      return { statusCode, nextCalled, headers };
+    };
+
+    assert.deepEqual(
+      { statusCode: run('https://attacker.example.com').statusCode, nextCalled: run('https://attacker.example.com').nextCalled },
+      { statusCode: 403, nextCalled: false },
+    );
+    assert.equal(run('https://streamx.example.com').nextCalled, true);
+    assert.equal(run('https://tv.example.com').nextCalled, true);
+  } finally {
+    for (const key of keys) {
+      const value = previous.get(key);
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+});
 
 test('Firebase identity sync requires a verified email and stable identity', () => {
   assert.equal(
