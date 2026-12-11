@@ -7,6 +7,9 @@ interface RateBucket {
 
 const activeStores: Map<string, RateBucket>[] = [];
 
+const DEFAULT_MAX_RATE_LIMIT_KEYS = 50_000;
+const OVERFLOW_RATE_LIMIT_KEY = '__streamx_rate_limit_overflow__';
+
 export function resetAllRateLimiters(): void {
   for (const store of activeStores) {
     store.clear();
@@ -18,6 +21,7 @@ export function createRateLimiter(options: {
   max: number;
   code?: string;
   keyFn?: (req: Request) => string;
+  maxKeys?: number;
 }) {
   const store = new Map<string, RateBucket>();
   activeStores.push(store);
@@ -29,10 +33,33 @@ export function createRateLimiter(options: {
     }
 
     const now = Date.now();
-    const key = options.keyFn ? options.keyFn(req) : req.ip || 'unknown';
-    const existing = store.get(key);
+    const maxKeys =
+      Number.isSafeInteger(options.maxKeys) && (options.maxKeys ?? 0) > 0
+        ? options.maxKeys!
+        : DEFAULT_MAX_RATE_LIMIT_KEYS;
 
-    if (!existing || existing.resetAt <= now) {
+    // Expired client buckets must not accumulate forever. Sweep periodically,
+    // and whenever the bounded store reaches capacity.
+    if (store.size >= maxKeys || ++sweepCounter % 256 === 0) {
+      for (const [bucketKey, bucket] of store) {
+        if (bucket.resetAt <= now) store.delete(bucketKey);
+      }
+    }
+
+    const requestedKey = options.keyFn ? options.keyFn(req) : req.ip || 'unknown';
+    // Once the store is full, group new identities into one bounded overflow
+    // bucket rather than evicting active clients or growing memory without limit.
+    const key =
+      store.has(requestedKey) || store.size < maxKeys
+        ? requestedKey
+        : OVERFLOW_RATE_LIMIT_KEY;
+    let existing = store.get(key);
+    if (existing && existing.resetAt <= now) {
+      store.delete(key);
+      existing = undefined;
+    }
+
+    if (!existing) {
       store.set(key, { count: 1, resetAt: now + options.windowMs });
       res.setHeader('X-RateLimit-Limit', String(options.max));
       res.setHeader('X-RateLimit-Remaining', String(Math.max(0, options.max - 1)));
