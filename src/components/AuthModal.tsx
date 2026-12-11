@@ -188,6 +188,19 @@ export function AuthModal() {
         </div>
 
         <div className="p-6 space-y-5">
+          {GOOGLE_ONLY_AUTH && errorMsg && (
+            <div className="p-3 rounded-lg bg-rose-500/10 border border-rose-500/30 text-xs text-rose-300">
+              {errorMsg}
+            </div>
+          )}
+
+          {GOOGLE_ONLY_AUTH && infoMsg && (
+            <div className="p-3 rounded-lg bg-emerald-500/10 border border-emerald-500/30 text-xs text-emerald-300 flex items-start gap-2">
+              <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
+              <span className="break-all">{infoMsg}</span>
+            </div>
+          )}
+
           {!GOOGLE_ONLY_AUTH && (
           <>
           {/* Mode Tabs */}
