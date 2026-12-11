@@ -204,6 +204,7 @@ export function verifyPlaybackToken(token: string): {
       typeof parsed.deviceId !== 'string' ||
       parsed.deviceId.length === 0 ||
       parsed.deviceId.length > 128 ||
+      typeof parsed.expiresAt !== 'number' ||
       !Number.isSafeInteger(parsed.expiresAt) ||
       parsed.expiresAt <= Date.now() ||
       parsed.expiresAt > Date.now() + MAX_PLAYBACK_TTL_MS
