@@ -7,6 +7,7 @@ import { createApiApp } from '../../../server.ts';
 import { resetAllRateLimiters } from '../middleware/security.ts';
 import { setAuthEmailTransportForTests } from '../services/emailService.ts';
 import { signPlaybackSession, verifyPlaybackToken } from '../mediaRegistry.ts';
+import { isAllowedMediaSourceUrl } from '../security/mediaSourceUrl.ts';
 import {
   setPaymentProviderForTests,
   type CheckoutSessionRequest,
@@ -22,6 +23,33 @@ process.env.PLAYBACK_SIGNING_SECRET = 'test-playback-secret-phase2-32chars';
 let baseUrl = '';
 let closeServer: () => Promise<void>;
 
+
+test('Media source URL validation blocks unsafe origins and requires production host allowlist', () => {
+  const previousNodeEnv = process.env.NODE_ENV;
+  const previousHosts = process.env.STREAMX_MEDIA_HOSTS;
+  try {
+    process.env.NODE_ENV = 'test';
+    delete process.env.STREAMX_MEDIA_HOSTS;
+
+    assert.equal(isAllowedMediaSourceUrl('https://media.example.com/master.m3u8'), true);
+    assert.equal(isAllowedMediaSourceUrl('http://media.example.com/master.m3u8'), false);
+    assert.equal(isAllowedMediaSourceUrl('https://127.0.0.1/private.m3u8'), false);
+    assert.equal(isAllowedMediaSourceUrl('https://localhost/master.m3u8'), false);
+    assert.equal(isAllowedMediaSourceUrl('https://user:pass@media.example.com/master.m3u8'), false);
+    assert.equal(isAllowedMediaSourceUrl('https://media.example.com:8443/master.m3u8'), false);
+
+    process.env.NODE_ENV = 'production';
+    assert.equal(isAllowedMediaSourceUrl('https://media.example.com/master.m3u8'), false);
+    process.env.STREAMX_MEDIA_HOSTS = 'cdn.example.com, media.example.com';
+    assert.equal(isAllowedMediaSourceUrl('https://media.example.com/master.m3u8'), true);
+    assert.equal(isAllowedMediaSourceUrl('https://other.example.com/master.m3u8'), false);
+  } finally {
+    if (previousNodeEnv === undefined) delete process.env.NODE_ENV;
+    else process.env.NODE_ENV = previousNodeEnv;
+    if (previousHosts === undefined) delete process.env.STREAMX_MEDIA_HOSTS;
+    else process.env.STREAMX_MEDIA_HOSTS = previousHosts;
+  }
+});
 
 test('Playback token claims are bounded and production requires a configured signing secret', () => {
   const now = Date.now();
