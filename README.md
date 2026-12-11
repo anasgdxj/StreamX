@@ -34,6 +34,7 @@ StreamX is a full-stack commercial streaming and subscription platform supportin
    ```
 2. Configure environment variables (see `.env.example`):
    - `DATABASE_URL` or `PGHOST`/`PGPORT`/`PGUSER`/`PGPASSWORD`/`PGDATABASE` (required in production; local embedded PostgreSQL is development/test only)
+   - `PGSSL=true` (required in production; PostgreSQL TLS certificate verification remains enabled)
    - `SESSION_SIGNING_SECRET` & `PLAYBACK_SIGNING_SECRET` (required in production; each at least 32 characters)
    - `STREAMX_SUPER_ADMIN_EMAIL` (required in production; verified Firebase email for initial super-admin)
    - `RESEND_API_KEY` and `STREAMX_EMAIL_FROM` (required in production; use a verified sender domain/address in Resend)
