@@ -386,6 +386,30 @@ test('RBAC: enforces 5-tier permissions on backend and records immutable admin_a
   });
   assert.equal(adminRoleForbidden.status, 403);
 
+  // Deleting a series must also remove every episode's protected media source.
+  await dbQuery(
+    `INSERT INTO series (id, slug, title_ar, title_en, title_tr, release_year, episode_duration_minutes, country_id, stream_type, license_holder)
+     VALUES ('series_cleanup_test', 'series-cleanup-test', 'اختبار', 'Cleanup Test', 'Temizlik Testi', 2026, 30, 'tr', 'hls', 'Licensed Test')`,
+  );
+  await dbQuery(
+    `INSERT INTO seasons (id, series_id, season_number, title_ar, title_en, title_tr)
+     VALUES ('season_cleanup_test', 'series_cleanup_test', 1, 'الموسم 1', 'Season 1', '1. Sezon')`,
+  );
+  await dbQuery(
+    `INSERT INTO episodes (id, series_id, season_id, season_number, episode_number, title_ar, title_en, title_tr, duration_minutes, stream_type)
+     VALUES ('episode_cleanup_test', 'series_cleanup_test', 'season_cleanup_test', 1, 1, 'الحلقة 1', 'Episode 1', 'Bölüm 1', 30, 'hls')`,
+  );
+  await dbQuery(
+    `INSERT INTO media_sources (id, target_type, target_id, stream_type, stream_url, license_note)
+     VALUES ('media_cleanup_test', 'episode', 'episode_cleanup_test', 'hls', 'https://media.example.com/test.m3u8', 'Licensed Test')`,
+  );
+  const deleteSeries = await api('DELETE', '/api/v1/admin/titles/series_cleanup_test', { token: manager.token });
+  assert.equal(deleteSeries.status, 200);
+  const orphanedSources = await dbQuery<{ count: string }>(
+    `SELECT COUNT(*)::text AS count FROM media_sources WHERE target_type = 'episode' AND target_id = 'episode_cleanup_test'`,
+  );
+  assert.equal(Number(orphanedSources.rows[0].count), 0);
+
   // Audit logs exist in PostgreSQL for admin actions
   const dash = await api('GET', '/api/v1/admin/dashboard', { token: superAdmin.token });
   assert.equal(dash.status, 200);
