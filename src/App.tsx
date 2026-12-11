@@ -27,7 +27,7 @@ function StreamXWorkspace() {
 
   const [legalPage, setLegalPage] = useState<LegalPageKind | null>(() => {
     if (typeof window === 'undefined') return null;
-    const path = window.location.pathname.replace(/\\/+$/, '') || '/';
+    const path = window.location.pathname.replace(/\/+$/, '') || '/';
     return path === '/privacy' ? 'privacy' : path === '/terms' ? 'terms' : path === '/contact' ? 'contact' : null;
   });
   const [section, setSection] = useState<AppSection>('home');
@@ -39,7 +39,7 @@ function StreamXWorkspace() {
     const onPopState = () => {
       setIsAdminRoute(window.location.pathname === '/admin');
       setIsAdminDemoRoute(ADMIN_DEMO_ENABLED && window.location.pathname === '/admin-demo');
-      const path = window.location.pathname.replace(/\\/+$/, '') || '/';
+      const path = window.location.pathname.replace(/\/+$/, '') || '/';
       setLegalPage(path === '/privacy' ? 'privacy' : path === '/terms' ? 'terms' : path === '/contact' ? 'contact' : null);
     };
     window.addEventListener('popstate', onPopState);
