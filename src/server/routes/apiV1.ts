@@ -709,6 +709,9 @@ export function createApiV1Router(): Router {
 
   // Server-enforced playback authorization (checks token, active subscription, device slot, and PostgreSQL media_sources)
   router.post('/playback/authorize', async (req, res) => {
+    res.setHeader('Cache-Control', 'private, no-store, max-age=0');
+    res.setHeader('Pragma', 'no-cache');
+
     const parsed = playbackAuthorizeSchema.safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({ error: 'INVALID_PLAYBACK_REQUEST' });
@@ -845,6 +848,10 @@ export function createApiV1Router(): Router {
 
   // Verifies HMAC-signed playbackToken for Web/Android/Edge clients
   router.get('/playback/verify-token', (req, res) => {
+    res.setHeader('Cache-Control', 'private, no-store, max-age=0');
+    res.setHeader('Pragma', 'no-cache');
+    res.setHeader('Referrer-Policy', 'no-referrer');
+
     const queryTok = typeof req.query.token === 'string' ? req.query.token.trim() : '';
     const authHeader = typeof req.headers.authorization === 'string' ? req.headers.authorization : '';
     const bearerTok = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
