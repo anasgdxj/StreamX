@@ -31,7 +31,7 @@ export function isEligibleFirebaseIdentity(identity: {
   uid?: unknown;
   email?: unknown;
   email_verified?: unknown;
-}): boolean {
+}): identity is { uid: string; email: string; email_verified: true } {
   return (
     typeof identity.uid === 'string' &&
     identity.uid.trim().length > 0 &&
