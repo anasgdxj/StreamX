@@ -52,7 +52,9 @@ async function getRawDriver(): Promise<{ kind: 'pg'; pool: Pool } | { kind: 'pgl
           database: process.env.PGDATABASE!.trim(),
           max: 15,
           idleTimeoutMillis: 30_000,
-          ssl: process.env.PGSSL?.trim().toLowerCase() === 'true' ? { rejectUnauthorized: true } : false,
+          ssl: process.env.PGSSL?.trim().toLowerCase() === 'true'
+            ? { rejectUnauthorized: process.env.PGSSL_REJECT_UNAUTHORIZED?.trim().toLowerCase() !== 'false' }
+            : false,
         });
       }
     }
