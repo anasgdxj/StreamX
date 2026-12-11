@@ -27,6 +27,20 @@ declare global {
   }
 }
 
+export function isEligibleFirebaseIdentity(identity: {
+  uid?: unknown;
+  email?: unknown;
+  email_verified?: unknown;
+}): boolean {
+  return (
+    typeof identity.uid === 'string' &&
+    identity.uid.trim().length > 0 &&
+    typeof identity.email === 'string' &&
+    /^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(identity.email.trim()) &&
+    identity.email_verified === true
+  );
+}
+
 function getOwnerSuperAdminEmail(): string {
   return process.env.STREAMX_SUPER_ADMIN_EMAIL?.trim().toLowerCase() || '';
 }
@@ -94,7 +108,7 @@ async function resolveSessionPrincipal(token: string): Promise<AuthenticatedPrin
 
 async function resolveOrSyncFirebasePrincipal(authHeader: string): Promise<AuthenticatedPrincipal | null> {
   const decoded = await verifyBearerToken(authHeader);
-  if (!decoded || !decoded.email) return null;
+  if (!decoded || !isEligibleFirebaseIdentity(decoded)) return null;
 
   const normalizedEmail = decoded.email.trim().toLowerCase();
   const ownerEmail = getOwnerSuperAdminEmail();
@@ -117,12 +131,22 @@ async function resolveOrSyncFirebasePrincipal(authHeader: string): Promise<Authe
        JOIN roles r ON r.id = u.role_id
        LEFT JOIN user_profiles up ON up.user_id = u.id
        WHERE u.firebase_uid = $1 OR LOWER(u.email) = $2
-       LIMIT 1`,
+       ORDER BY CASE WHEN u.firebase_uid = $1 THEN 0 ELSE 1 END
+       LIMIT 2
+       FOR UPDATE OF u`,
       [decoded.uid, normalizedEmail],
     );
 
+    if (existing.rows.length > 1) return null;
+
     if (existing.rows[0]) {
       const u = existing.rows[0];
+      if (
+        (u.firebase_uid && u.firebase_uid !== decoded.uid) ||
+        u.email.trim().toLowerCase() !== normalizedEmail
+      ) {
+        return null;
+      }
       if (!u.firebase_uid || (isOwner && u.role_slug !== 'super_admin')) {
         await tx.query(
           `UPDATE users
@@ -175,7 +199,7 @@ async function resolveOrSyncFirebasePrincipal(authHeader: string): Promise<Authe
     };
   });
 
-  if (userRow.status !== 'active') return null;
+  if (!userRow || userRow.status !== 'active') return null;
   const permissions = await loadPermissionsForRole(userRow.roleId);
   return {
     userId: userRow.userId,
