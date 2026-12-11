@@ -849,7 +849,31 @@ export function createAdminRouter(): Router {
     }
 
     try {
-      await withDbTransaction(async (tx) => {
+      const outcome = await withDbTransaction(async (tx) => {
+        const targetResult = await tx.query<{
+          id: string;
+          email: string;
+          email_verified: boolean;
+        }>(
+          'SELECT id, email, email_verified FROM users WHERE id = $1 FOR UPDATE',
+          [targetUserId],
+        );
+        const target = targetResult.rows[0];
+        if (!target) return { error: 'USER_NOT_FOUND' as const };
+
+        const ownerEmail = process.env.STREAMX_SUPER_ADMIN_EMAIL?.trim().toLowerCase() || '';
+        const isConfiguredOwner = Boolean(ownerEmail) && target.email.trim().toLowerCase() === ownerEmail;
+
+        if (isConfiguredOwner && d.role && d.role !== 'super_admin') {
+          return { error: 'OWNER_ROLE_IMMUTABLE' as const };
+        }
+        if (isConfiguredOwner && d.status && d.status !== 'active') {
+          return { error: 'OWNER_STATUS_IMMUTABLE' as const };
+        }
+        if (d.role === 'super_admin' && (!isConfiguredOwner || !target.email_verified)) {
+          return { error: 'SUPER_ADMIN_MUST_BE_VERIFIED_OWNER' as const };
+        }
+
         if (d.role) {
           const roleId = ROLE_ID_BY_SLUG[d.role];
           await tx.query('UPDATE users SET role_id = $1, updated_at = NOW() WHERE id = $2', [
@@ -880,8 +904,17 @@ export function createAdminRouter(): Router {
           targetUserId,
           `role=${d.role ?? 'unchanged'} status=${d.status ?? 'unchanged'} grantDays=${d.grantDays ?? 0}`,
         );
+        return { error: null };
       });
 
+      if (outcome.error === 'USER_NOT_FOUND') {
+        res.status(404).json({ error: outcome.error });
+        return;
+      }
+      if (outcome.error) {
+        res.status(409).json({ error: outcome.error });
+        return;
+      }
       res.json({ ok: true });
     } catch (err) {
       console.error('Update user access error:', err);
