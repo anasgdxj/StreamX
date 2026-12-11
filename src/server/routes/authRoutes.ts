@@ -317,8 +317,10 @@ export function createAuthRouter(): Router {
         return;
       }
 
-      if (user.status === 'suspended') {
-        res.status(403).json({ error: 'ACCOUNT_SUSPENDED' });
+      if (user.status !== 'active') {
+        res.status(403).json({
+          error: user.status === 'suspended' ? 'ACCOUNT_SUSPENDED' : 'ACCOUNT_LOCKED_BY_ADMIN',
+        });
         return;
       }
 
