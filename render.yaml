@@ -22,6 +22,8 @@ services:
           property: connectionString
       - key: PGSSL
         value: "true"
+      - key: PGSSL_REJECT_UNAUTHORIZED
+        value: "false"
       - key: SESSION_SIGNING_SECRET
         generateValue: true
       - key: PLAYBACK_SIGNING_SECRET
