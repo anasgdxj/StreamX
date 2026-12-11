@@ -418,7 +418,7 @@ test('Payments & Webhooks: Idempotency-Key checkout, HMAC webhook verification, 
     paymentId: 'pi_test_paid_001',
     userId: buyer.userId,
     planId: 'plan_cinema_quarterly',
-    amountCents: 3599,
+    amountCents: 3299,
   });
   const validSig = crypto.createHmac('sha256', testWebhookSecret).update(webhookPayload).digest('hex');
 
