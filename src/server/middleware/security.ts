@@ -101,10 +101,15 @@ export function securityHeadersMiddleware(req: Request, res: Response, next: Nex
 
 function getAllowedOrigins(req: Request): Set<string> {
   const allowed = new Set<string>();
-  const host = req.get('x-forwarded-host') || req.get('host');
-  if (host) {
-    allowed.add(`https://${host}`);
-    allowed.add(`http://${host}`);
+  // In production, trust only explicitly configured origins. Forwarded host
+  // headers are supplied by proxy infrastructure and must not expand the CORS
+  // allowlist dynamically.
+  if (process.env.NODE_ENV !== 'production') {
+    const host = req.get('host');
+    if (host) {
+      allowed.add(`https://${host}`);
+      allowed.add(`http://${host}`);
+    }
   }
   const appUrl = process.env.APP_URL?.trim();
   if (appUrl && /^https?:\/\//i.test(appUrl)) {
