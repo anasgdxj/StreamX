@@ -315,6 +315,8 @@ export function AdminConsole({ onExitAdmin }: { onExitAdmin: () => void }) {
   ];
 
   const visibleTabs = navTabs.filter((n) => n.show);
+  const verifiedPaymentsCount = payments.filter((payment) => payment.status === 'succeeded').length;
+
   const activeSubscribersCount = users.filter((u) => {
     if (u.role !== 'user' || u.status !== 'active' || u.subscriptionStatus !== 'active') return false;
     if (u.subscriptionExpiresAt == null) return false;
@@ -401,7 +403,7 @@ export function AdminConsole({ onExitAdmin }: { onExitAdmin: () => void }) {
               { label: 'Movies & Series', val: catalog.titles.length },
               { label: 'Registered Stream Sources', val: mediaSources.length },
               { label: 'Activation Vouchers', val: codes.length },
-              { label: 'Verified Payments', val: payments.length },
+              { label: 'Verified Payments', val: verifiedPaymentsCount },
               { label: 'Audit Events', val: auditLogs.length },
             ].map((stat) => (
               <div
