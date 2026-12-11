@@ -6,6 +6,7 @@ import test, { after, before, beforeEach } from 'node:test';
 import { dbQuery, ensureDbReady, resetTestDatabase } from '../../db/database.ts';
 import { assertProductionConfiguration, createApiApp } from '../../../server.ts';
 import { createRateLimiter, resetAllRateLimiters } from '../middleware/security.ts';
+import { isEligibleFirebaseIdentity } from '../middleware/authRbac.ts';
 import { setAuthEmailTransportForTests } from '../services/emailService.ts';
 import { signPlaybackSession, verifyPlaybackToken } from '../mediaRegistry.ts';
 import { isAllowedMediaSourceUrl } from '../security/mediaSourceUrl.ts';
@@ -24,6 +25,41 @@ process.env.PLAYBACK_SIGNING_SECRET = 'test-playback-secret-phase2-32chars';
 let baseUrl = '';
 let closeServer: () => Promise<void>;
 
+
+test('Firebase identity sync requires a verified email and stable identity', () => {
+  assert.equal(
+    isEligibleFirebaseIdentity({
+      uid: 'firebase-user-1',
+      email: 'member@example.com',
+      email_verified: true,
+    }),
+    true,
+  );
+  assert.equal(
+    isEligibleFirebaseIdentity({
+      uid: 'firebase-user-1',
+      email: 'member@example.com',
+      email_verified: false,
+    }),
+    false,
+  );
+  assert.equal(
+    isEligibleFirebaseIdentity({
+      uid: '',
+      email: 'member@example.com',
+      email_verified: true,
+    }),
+    false,
+  );
+  assert.equal(
+    isEligibleFirebaseIdentity({
+      uid: 'firebase-user-1',
+      email: 'not-an-email',
+      email_verified: true,
+    }),
+    false,
+  );
+});
 
 test('Production configuration accepts valid Resend sender email addresses', () => {
   const keys = [
