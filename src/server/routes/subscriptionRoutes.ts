@@ -61,10 +61,14 @@ export async function activateOrExtendSubscriptionTx(
     [params.userId],
   );
 
+  const nowMs = Date.now();
   const baseStartMs = existingActive.rows[0]
-    ? Math.max(Date.now(), Date.parse(existingActive.rows[0].expires_at))
-    : Date.now();
-  const startsAtIso = new Date(Date.now()).toISOString();
+    ? Math.max(nowMs, Date.parse(existingActive.rows[0].expires_at))
+    : nowMs;
+  // A stacked subscription must begin when the previous entitlement expires,
+  // not immediately; otherwise multiple active rows overlap and the customer
+  // receives less usable time than the sum of the purchased durations.
+  const startsAtIso = new Date(baseStartMs).toISOString();
   const expiresAtIso = new Date(baseStartMs + params.durationDays * 24 * 60 * 60 * 1000).toISOString();
   const subscriptionId = `sub_${crypto.randomUUID()}`;
 
