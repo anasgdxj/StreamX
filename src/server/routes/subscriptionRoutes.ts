@@ -422,9 +422,9 @@ export function createSubscriptionAndPaymentRouters() {
         }>(
           `SELECT id, user_id, plan_id, provider, status, subscription_id, amount_cents, currency
            FROM payments
-           WHERE provider_payment_id = $1
+           WHERE provider_payment_id = $1 OR provider_payment_id = $2
            FOR UPDATE`,
-          [verified.providerSessionId],
+          [verified.providerSessionId, verified.providerPaymentId],
         );
         const payment = payRes.rows[0];
         if (
