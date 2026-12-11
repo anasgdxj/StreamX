@@ -562,11 +562,15 @@ export function createAdminRouter(): Router {
     const id = String(req.params.id || '').slice(0, 80);
     try {
       await withDbTransaction(async (tx) => {
-        await tx.query('DELETE FROM media_sources WHERE target_type IN ($1, $2) AND target_id = $3', [
-          'movie',
-          'episode',
-          id,
-        ]);
+        await tx.query(
+          `DELETE FROM media_sources
+           WHERE (target_type = 'movie' AND target_id = $1)
+              OR (
+                target_type = 'episode'
+                AND target_id IN (SELECT id FROM episodes WHERE series_id = $1)
+              )`,
+          [id],
+        );
         await tx.query('DELETE FROM movies WHERE id = $1', [id]);
         await tx.query('DELETE FROM series WHERE id = $1', [id]);
         await insertAuditLog(tx, req, 'DELETE_TITLE', 'title', id, 'Deleted movie or series');
