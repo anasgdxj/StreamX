@@ -651,6 +651,27 @@ test('RBAC: enforces 5-tier permissions on backend and records immutable admin_a
   });
   assert.equal(adminRoleForbidden.status, 403);
 
+  // Partial subscription grants must fail instead of returning a misleading success response.
+  const grantWithoutPlan = await api('PATCH', `/api/v1/admin/users/${normalUser.userId}/access`, {
+    token: admin.token,
+    body: { grantDays: 30 },
+  });
+  assert.equal(grantWithoutPlan.status, 400);
+  assert.equal(grantWithoutPlan.json.error, 'SUBSCRIPTION_GRANT_REQUIRES_PLAN_AND_DURATION');
+
+  const grantWithoutDuration = await api('PATCH', `/api/v1/admin/users/${normalUser.userId}/access`, {
+    token: admin.token,
+    body: { planId: 'plan_essential_monthly' },
+  });
+  assert.equal(grantWithoutDuration.status, 400);
+  assert.equal(grantWithoutDuration.json.error, 'SUBSCRIPTION_GRANT_REQUIRES_PLAN_AND_DURATION');
+
+  const partialGrantSubscriptions = await dbQuery<{ count: string }>(
+    'SELECT COUNT(*)::text AS count FROM subscriptions WHERE user_id = $1',
+    [normalUser.userId],
+  );
+  assert.equal(Number(partialGrantSubscriptions.rows[0].count), 0);
+
   // Deleting a series must also remove every episode's protected media source.
   await dbQuery(
     `INSERT INTO series (id, slug, title_ar, title_en, title_tr, release_year, episode_duration_minutes, country_id, stream_type, license_holder)
