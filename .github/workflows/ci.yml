@@ -33,3 +33,6 @@ jobs:
 
       - name: Build frontend
         run: bun run build
+
+      - name: Build API Docker image
+        run: docker build --pull -t streamx-api:ci .
