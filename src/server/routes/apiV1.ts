@@ -65,15 +65,25 @@ function buildChannelEpgSchedule(rows: EpgRow[], nowMs = Date.now()): EpgProgram
 export function createApiV1Router(): Router {
   const router = Router();
 
-  router.get('/health', (_req, res) => {
-    res.json({
-      ok: true,
-      service: 'streamx-api',
-      version: 'v2',
-      databaseEngine: getDatabaseEngineLabel(),
-      platforms: ['web', 'android', 'android_tv'],
-      stripeConfigured: Boolean(process.env.STRIPE_SECRET_KEY?.trim()),
-    });
+  router.get('/health', async (_req, res) => {
+    try {
+      const dbCheck = await dbQuery<{ ok: number }>('SELECT 1 AS ok');
+      if (dbCheck.rows[0]?.ok !== 1) {
+        res.status(503).json({ ok: false, service: 'streamx-api', error: 'DATABASE_UNAVAILABLE' });
+        return;
+      }
+      res.json({
+        ok: true,
+        service: 'streamx-api',
+        version: 'v2',
+        databaseEngine: getDatabaseEngineLabel(),
+        platforms: ['web', 'android', 'android_tv'],
+        stripeConfigured: Boolean(process.env.STRIPE_SECRET_KEY?.trim()),
+      });
+    } catch (error) {
+      console.error('StreamX health check failed:', error);
+      res.status(503).json({ ok: false, service: 'streamx-api', error: 'DATABASE_UNAVAILABLE' });
+    }
   });
 
   // Public catalog metadata ONLY (never exposes protected media_sources stream URLs)
