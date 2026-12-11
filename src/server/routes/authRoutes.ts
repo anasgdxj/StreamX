@@ -171,7 +171,12 @@ export function createAuthRouter(): Router {
       }
       res.status(201).json(responsePayload);
     } catch (err) {
-      console.error('Registration failed:', err);
+      const message = err instanceof Error ? err.message : '';
+      console.error('Registration failed');
+      if (message.startsWith('AUTH_EMAIL_')) {
+        res.status(503).json({ error: 'EMAIL_DELIVERY_UNAVAILABLE' });
+        return;
+      }
       res.status(500).json({ error: 'REGISTRATION_FAILED' });
     }
   });
