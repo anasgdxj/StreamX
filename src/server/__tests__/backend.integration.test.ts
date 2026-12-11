@@ -117,16 +117,28 @@ test('Auth email delivery: verification and password reset codes are sent throug
 
     const verifyToken = String(reg.json.devVerificationToken || '');
     assert.ok(verifyToken.length >= 16);
-    const verify = await api('POST', '/api/v1/auth/verify-email', { body: { token: verifyToken } });
+
+    const resent = await api('POST', '/api/v1/auth/resend-verification', {
+      body: { email: 'mailbox@streamx.test' },
+    });
+    assert.equal(resent.status, 200);
+    assert.equal(resent.json.emailSent, true);
+    assert.equal(delivered.length, 2);
+    const staleVerify = await api('POST', '/api/v1/auth/verify-email', { body: { token: verifyToken } });
+    assert.equal(staleVerify.status, 400);
+
+    const currentVerifyToken = String(resent.json.devVerificationToken || '');
+    assert.ok(currentVerifyToken.length >= 16);
+    const verify = await api('POST', '/api/v1/auth/verify-email', { body: { token: currentVerifyToken } });
     assert.equal(verify.status, 200);
 
     const forgot = await api('POST', '/api/v1/auth/forgot-password', {
       body: { email: 'mailbox@streamx.test' },
     });
     assert.equal(forgot.status, 200);
-    assert.equal(delivered.length, 2);
-    assert.match(delivered[1].subject, /Reset your password/);
-    assert.match(delivered[1].text, /20 minutes/);
+    assert.equal(delivered.length, 3);
+    assert.match(delivered[2].subject, /Reset your password/);
+    assert.match(delivered[2].text, /20 minutes/);
 
     const resetToken = String(forgot.json.devResetToken || '');
     assert.ok(resetToken.length >= 16);
