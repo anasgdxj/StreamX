@@ -11,7 +11,7 @@ import { VideoPlayerModal, type PlayableSelection } from './components/VideoPlay
 import { AppProvider, useApp } from './context/AppContext';
 import type { Title } from './types/streamx';
 
-const ADMIN_DEMO_ENABLED = import.meta.env.VITE_STREAMX_DEMO_ADMIN === 'true';
+const ADMIN_DEMO_ENABLED = import.meta.env.MODE === 'development' && import.meta.env.VITE_STREAMX_DEMO_ADMIN === 'true';
 
 function StreamXWorkspace() {
   const { catalog, t, lang } = useApp();
