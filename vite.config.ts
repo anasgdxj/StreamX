@@ -39,7 +39,7 @@ export default defineConfig(() => {
           if (!fs.existsSync(indexFile)) {
             throw new Error('VITE_BUILD_ENTRY_HTML_MISSING');
           }
-          for (const route of ['admin', 'admin-demo']) {
+          for (const route of ['admin', 'admin-demo', 'privacy', 'terms', 'contact']) {
             const routeDir = path.resolve(distDir, route);
             fs.mkdirSync(routeDir, {recursive: true});
             fs.copyFileSync(indexFile, path.resolve(routeDir, 'index.html'));
