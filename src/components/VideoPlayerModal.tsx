@@ -401,6 +401,9 @@ export function VideoPlayerModal({
           // Never forward a bearer credential to an external media/CDN origin.
           xhrSetup: (xhr, url) => {
             if (isApiGatewayRequest(url)) {
+              // setRequestHeader requires an opened XHR; hls.js will reuse it
+              // and therefore will not call open() a second time.
+              if (xhr.readyState === 0) xhr.open('GET', url, true);
               xhr.setRequestHeader('Authorization', playbackAuthorization);
             }
           },
