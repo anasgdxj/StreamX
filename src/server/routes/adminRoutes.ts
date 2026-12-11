@@ -269,7 +269,49 @@ export function createAdminRouter(): Router {
           : Promise.resolve({ rows: [], rowCount: 0 }),
       ]);
 
+      const [accountCount, subscriberCount, channelCount, titleCount, sourceCount, voucherCount, paymentCount, auditCount] =
+        await Promise.all([
+          perms.has('users:read')
+            ? dbQuery<{ count: string | number }>('SELECT COUNT(*)::int AS count FROM users')
+            : Promise.resolve({ rows: [{ count: null as unknown as number }], rowCount: 1 }),
+          perms.has('users:read')
+            ? dbQuery<{ count: string | number }>(
+                "SELECT COUNT(DISTINCT u.id)::int AS count FROM users u JOIN roles r ON r.id = u.role_id JOIN subscriptions s ON s.user_id = u.id WHERE r.slug = 'user' AND u.status = 'active' AND s.status = 'active' AND s.expires_at > NOW()",
+              )
+            : Promise.resolve({ rows: [{ count: null as unknown as number }], rowCount: 1 }),
+          dbQuery<{ count: string | number }>('SELECT COUNT(*)::int AS count FROM channels WHERE is_active = TRUE'),
+          dbQuery<{ count: string | number }>(
+            'SELECT ((SELECT COUNT(*) FROM movies WHERE is_active = TRUE) + (SELECT COUNT(*) FROM series WHERE is_active = TRUE))::int AS count',
+          ),
+          perms.has('catalog:write')
+            ? dbQuery<{ count: string | number }>('SELECT COUNT(*)::int AS count FROM media_sources')
+            : Promise.resolve({ rows: [{ count: null as unknown as number }], rowCount: 1 }),
+          perms.has('codes:manage')
+            ? dbQuery<{ count: string | number }>('SELECT COUNT(*)::int AS count FROM activation_codes')
+            : Promise.resolve({ rows: [{ count: null as unknown as number }], rowCount: 1 }),
+          perms.has('payments:read')
+            ? dbQuery<{ count: string | number }>("SELECT COUNT(*)::int AS count FROM payments WHERE status = 'succeeded'")
+            : Promise.resolve({ rows: [{ count: null as unknown as number }], rowCount: 1 }),
+          perms.has('audit:read')
+            ? dbQuery<{ count: string | number }>('SELECT COUNT(*)::int AS count FROM admin_audit_logs')
+            : Promise.resolve({ rows: [{ count: null as unknown as number }], rowCount: 1 }),
+        ]);
+      const metric = (result: { rows: Array<{ count: string | number | null }> }) => {
+        const value = result.rows[0]?.count;
+        return value === null || value === undefined ? null : Number(value);
+      };
+
       res.json({
+        stats: {
+          registeredAccounts: metric(accountCount),
+          activeSubscribers: metric(subscriberCount),
+          liveChannels: metric(channelCount),
+          titles: metric(titleCount),
+          registeredStreamSources: metric(sourceCount),
+          activationVouchers: metric(voucherCount),
+          verifiedPayments: metric(paymentCount),
+          auditEvents: metric(auditCount),
+        },
         role: req.principal!.role,
         permissions: Array.from(perms),
         users: usersRes.rows.map((u) => ({
