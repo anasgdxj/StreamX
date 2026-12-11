@@ -90,6 +90,7 @@ interface AppContextValue {
     displayName: string,
   ) => Promise<{ devVerificationToken?: string }>;
   verifyEmailToken: (token: string) => Promise<void>;
+  resendVerificationEmail: (email: string) => Promise<{ devVerificationToken?: string }>;
   requestPasswordReset: (email: string) => Promise<{ devResetToken?: string }>;
   confirmPasswordReset: (token: string, newPassword: string) => Promise<void>;
   signOut: () => Promise<void>;
@@ -405,6 +406,19 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     }
   }, []);
 
+  const resendVerificationEmail = useCallback(async (email: string) => {
+    const res = await fetch('/api/v1/auth/resend-verification', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email }),
+    });
+    const body = (await res.json()) as { error?: string; devVerificationToken?: string };
+    if (!res.ok) {
+      throw new Error(body.error || 'EMAIL_DELIVERY_UNAVAILABLE');
+    }
+    return { devVerificationToken: body.devVerificationToken };
+  }, []);
+
   const requestPasswordReset = useCallback(async (email: string) => {
     const res = await fetch('/api/v1/auth/forgot-password', {
       method: 'POST',
@@ -592,6 +606,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         loginWithEmail,
         registerWithEmail,
         verifyEmailToken,
+        resendVerificationEmail,
         requestPasswordReset,
         confirmPasswordReset,
         signOut,
