@@ -4,6 +4,8 @@ import { useApp } from '../context/AppContext';
 
 type AuthMode = 'signin' | 'register' | 'verify' | 'forgot';
 
+const GOOGLE_ONLY_AUTH = import.meta.env.VITE_STREAMX_GOOGLE_ONLY_AUTH === 'true';
+
 export function AuthModal() {
   const {
     t,
@@ -186,6 +188,8 @@ export function AuthModal() {
         </div>
 
         <div className="p-6 space-y-5">
+          {!GOOGLE_ONLY_AUTH && (
+          <>
           {/* Mode Tabs */}
           <div className="grid grid-cols-2 gap-1.5 p-1 bg-[#07080A] border border-white/10 rounded-xl">
             <button
@@ -423,12 +427,25 @@ export function AuthModal() {
             </form>
           )}
 
+          </>
+          )}
+
+          {GOOGLE_ONLY_AUTH && (
+            <p className="text-center text-xs leading-6 text-[#9AA2B1]">
+              {lang === 'ar'
+                ? 'سجّل الدخول باستخدام حساب Google موثّق. تسجيل البريد وكلمة المرور غير متاح في هذه البيئة.'
+                : lang === 'tr'
+                  ? 'Doğrulanmış Google hesabınızla giriş yapın. E-posta ve şifre kaydı bu ortamda kapalıdır.'
+                  : 'Sign in with a verified Google account. Email and password authentication is disabled in this environment.'}
+            </p>
+          )}
+
           {/* Divider + Google Sign-In */}
-          <div className="flex items-center gap-3 text-xs text-[#9AA2B1]">
+          {!GOOGLE_ONLY_AUTH && <div className="flex items-center gap-3 text-xs text-[#9AA2B1]">
             <div className="flex-1 h-px bg-white/10" />
             <span>{t.auth.orDivider}</span>
             <div className="flex-1 h-px bg-white/10" />
-          </div>
+          </div>}
 
           <button
             type="button"
