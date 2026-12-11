@@ -44,7 +44,7 @@ export function createApiApp(): Express {
 function assertProductionConfiguration(): void {
   if (process.env.NODE_ENV !== 'production') return;
 
-  const requiredSecrets = ['SESSION_SIGNING_SECRET', 'PLAYBACK_SIGNING_SECRET'];
+  const requiredSecrets = ['SESSION_SIGNING_SECRET', 'PLAYBACK_SIGNING_SECRET', 'RESEND_API_KEY', 'STREAMX_EMAIL_FROM'];
   const missing = requiredSecrets.filter((name) => {
     const value = process.env[name]?.trim() || '';
     return value.length < 32;
