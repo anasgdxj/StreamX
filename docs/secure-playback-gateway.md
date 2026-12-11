@@ -6,6 +6,12 @@ Production playback must remain disabled. The current authorization endpoint del
 
 Do not remove this guard until every requirement below is implemented and verified end-to-end.
 
+## Implemented session controls (not a delivery gateway)
+
+The current branch now persists playback sessions in PostgreSQL. Each signed token carries an opaque session ID, and the API records the associated account (when present), device, target, preview/admin flags, expiry, and revocation state. The verification endpoint rejects missing, expired, mismatched, or revoked session records; for paid non-admin sessions it also re-checks the active subscription and registered device. The session owner can revoke the token through the dedicated revoke endpoint.
+
+These controls improve entitlement/session revocation, but they do not proxy or protect upstream media resources. The authorization response still contains an upstream stream URL in non-production environments. Production playback must remain disabled until a delivery provider or gateway returns only provider-owned protected playback URLs and protects every manifest, segment, initialization fragment, and key.
+
 ## Trust model
 
 The browser, Android client, TV client, catalog payload, and incoming playback request are untrusted. A client may request playback only for a catalog asset identified by `targetType` and `targetId`. It must never choose an arbitrary upstream URL or supply a proxy destination.
