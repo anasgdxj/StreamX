@@ -5,6 +5,7 @@ import { dbQuery, withDbTransaction } from '../../db/database.ts';
 import { requireAuth, type RbacRoleSlug } from '../middleware/authRbac.ts';
 import { createRateLimiter } from '../middleware/security.ts';
 import { sendAuthEmail } from '../services/emailService.ts';
+import { canAuthorizeDevice } from '../../utils/streamxLogic.ts';
 import {
   generateRandomToken,
   hashPassword,
@@ -370,7 +371,29 @@ export function createAuthRouter(): Router {
       const deviceName = (parsed.data.deviceName || 'Web Browser').slice(0, 120);
       const platform = parsed.data.platform || 'web';
 
-      await withDbTransaction(async (tx) => {
+      const [permRes, subSummary] = await Promise.all([
+        dbQuery<{ code: string }>(
+          `SELECT p.code FROM role_permissions rp JOIN permissions p ON p.id = rp.permission_id WHERE rp.role_id = $1`,
+          [user.role_id],
+        ),
+        getActiveSubscriptionSummary(user.id),
+      ]);
+      const isAdminRole = permRes.rows.some((permission) => permission.code === 'admin:access');
+
+      const deviceAllowed = await withDbTransaction(async (tx) => {
+        // Serialize login-time device admission with explicit device registration.
+        await tx.query('SELECT id FROM users WHERE id = $1 FOR UPDATE', [user.id]);
+        if (!isAdminRole) {
+          const devicesRes = await tx.query<{ device_id: string }>(
+            'SELECT device_id FROM user_devices WHERE user_id = $1',
+            [user.id],
+          );
+          const existingDeviceIds = devicesRes.rows.map((device) => device.device_id);
+          if (!canAuthorizeDevice(existingDeviceIds, deviceId, subSummary.maxDevices)) {
+            return false;
+          }
+        }
+
         await tx.query(
           `UPDATE users
            SET failed_login_attempts = 0, locked_until = NULL, last_login_at = NOW(), updated_at = NOW()
@@ -397,15 +420,13 @@ export function createAuthRouter(): Router {
            DO UPDATE SET device_name = EXCLUDED.device_name, platform = EXCLUDED.platform, last_ip = EXCLUDED.last_ip, last_active_at = NOW()`,
           [`dev_${crypto.randomUUID()}`, user.id, deviceId, deviceName, platform, (req.ip || '').slice(0, 64)],
         );
+        return true;
       });
 
-      const [permRes, subSummary] = await Promise.all([
-        dbQuery<{ code: string }>(
-          `SELECT p.code FROM role_permissions rp JOIN permissions p ON p.id = rp.permission_id WHERE rp.role_id = $1`,
-          [user.role_id],
-        ),
-        getActiveSubscriptionSummary(user.id),
-      ]);
+      if (!deviceAllowed) {
+        res.status(403).json({ error: 'DEVICE_LIMIT_REACHED', maxDevices: subSummary.maxDevices });
+        return;
+      }
 
       res.json({
         token,
