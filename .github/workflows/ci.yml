@@ -2,9 +2,9 @@ name: StreamX CI
 
 on:
   pull_request:
-    branches: [main]
-  push:
     branches: [main, security/production-hardening]
+  push:
+    branches: [main, security/production-hardening, feat/content-provider-foundation]
 
 permissions:
   contents: read
