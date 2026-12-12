@@ -1287,6 +1287,10 @@ test('Content supply admin APIs keep provider secrets server-side and require ev
     assert.equal(oversizedPublicRange.status, 400);
     assert.equal(publicFixtures.json.videoStreamsIncluded, false);
     assert.equal((publicFixtures.json.fixtures as Array<Record<string, unknown>>).length, 1);
+    const publicDefaultFixtures = await api('GET', '/api/v1/sports/fixtures');
+    assert.equal(publicDefaultFixtures.status, 200);
+    assert.equal((publicDefaultFixtures.json.fixtures as Array<Record<string, unknown>>).length, 1);
+    assert.equal(publicDefaultFixtures.json.videoStreamsIncluded, false);
     assert.equal(JSON.stringify(publicFixtures.json).includes('streamUrl'), false);
     const importedEvent = await dbQuery<{ event_type: string }>(
       "SELECT event_type FROM sports_fixture_events WHERE external_id='883'",
