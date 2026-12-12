@@ -161,7 +161,3 @@ CREATE TABLE IF NOT EXISTS sports_broadcast_links (
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   UNIQUE (fixture_id, channel_id)
 );
-
-INSERT INTO schema_migrations (version)
-VALUES ('0005_content_provider_and_sports_foundation')
-ON CONFLICT (version) DO NOTHING;
