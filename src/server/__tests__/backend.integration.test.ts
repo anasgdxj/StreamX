@@ -1186,3 +1186,70 @@ test('Production playback authorization fails closed before exposing any upstrea
     else process.env.CORS_ORIGINS = previousCorsOrigins;
   }
 });
+
+test('Content supply admin APIs keep provider secrets server-side and require evidence before rights activation', async () => {
+  const previousOwner = process.env.STREAMX_SUPER_ADMIN_EMAIL;
+  const previousProviderKey = process.env.STREAMX_TEST_PROVIDER_KEY;
+  process.env.STREAMX_SUPER_ADMIN_EMAIL = 'supply-owner@streamx.test';
+  delete process.env.STREAMX_TEST_PROVIDER_KEY;
+  try {
+    const owner = await registerAndLogin('supply-owner@streamx.test');
+    await dbQuery("UPDATE users SET role_id = 'role_super_admin' WHERE id = $1", [owner.userId]);
+    const forbidden = await api('GET', '/api/v1/admin/supply/providers');
+    assert.equal(forbidden.status, 401);
+
+    const missingSecret = await api('POST', '/api/v1/admin/supply/providers', {
+      token: owner.token,
+      body: {
+        slug: 'sportsmonks-test', displayName: 'Sports Data Test', providerType: 'sports_data',
+        credentialEnvVar: 'STREAMX_TEST_PROVIDER_KEY', territoryCodes: ['TR'], capabilities: { fixtures: true },
+      },
+    });
+    assert.equal(missingSecret.status, 409);
+    assert.equal(missingSecret.json.error, 'PROVIDER_CREDENTIAL_NOT_CONFIGURED');
+
+    const created = await api('POST', '/api/v1/admin/supply/providers', {
+      token: owner.token,
+      body: { slug: 'sportsmonks-test', displayName: 'Sports Data Test', providerType: 'sports_data', territoryCodes: ['TR'] },
+    });
+    assert.equal(created.status, 201);
+    const providerId = String((created.json.provider as Record<string, unknown>).id);
+
+    const rights = await api('POST', '/api/v1/admin/supply/rights', {
+      token: owner.token,
+      body: {
+        providerId, targetType: 'sports_event', targetId: 'fixture_legal_test', territoryCode: 'TR',
+        allowedPlatforms: ['web'], allowsLiveStreaming: true,
+      },
+    });
+    assert.equal(rights.status, 201);
+    const rightsId = String(rights.json.rightsId);
+
+    const unsafeApproval = await api('POST', `/api/v1/admin/supply/rights/${rightsId}/approve`, {
+      token: owner.token, body: { contractReference: 'contract-1' },
+    });
+    assert.equal(unsafeApproval.status, 400);
+
+    const approved = await api('POST', `/api/v1/admin/supply/rights/${rightsId}/approve`, {
+      token: owner.token,
+      body: { contractReference: 'contract-TR-2026-01', evidenceUrl: 'https://rights.example.test/contracts/1' },
+    });
+    assert.equal(approved.status, 200);
+    assert.equal(approved.json.status, 'active');
+
+    const registry = await api('GET', '/api/v1/admin/supply/providers', { token: owner.token });
+    assert.equal(registry.status, 200);
+    assert.equal(JSON.stringify(registry.json).includes('STREAMX_TEST_PROVIDER_KEY'), false);
+    const rightsList = await api('GET', '/api/v1/admin/supply/rights', { token: owner.token });
+    assert.equal(rightsList.status, 200);
+    assert.equal((rightsList.json.rights as Array<Record<string, unknown>>)[0].rights_status, 'active');
+    const fixtures = await api('GET', '/api/v1/admin/supply/sports/fixtures', { token: owner.token });
+    assert.equal(fixtures.status, 200);
+    assert.equal(fixtures.json.videoBroadcastsRequireSeparatelyApprovedRights, true);
+  } finally {
+    if (previousOwner === undefined) delete process.env.STREAMX_SUPER_ADMIN_EMAIL;
+    else process.env.STREAMX_SUPER_ADMIN_EMAIL = previousOwner;
+    if (previousProviderKey === undefined) delete process.env.STREAMX_TEST_PROVIDER_KEY;
+    else process.env.STREAMX_TEST_PROVIDER_KEY = previousProviderKey;
+  }
+});
