@@ -50,6 +50,9 @@ Use a licensed delivery provider or implement a server/edge gateway that protect
 - Metadata can be imported into draft records.
 - Assets and streams remain unpublished until a human admin records and approves a matching rights record for each territory and platform.
 - A rights record must have an active status and valid time window before the item can be published or played.
+- Production playback authorization now checks the exact target type/ID, territory, registered device platform, active status, and validity window before creating a playback session. A channel requires the live-streaming entitlement; a movie or episode requires the subscription-streaming entitlement. Admin subscription bypass does not bypass rights.
+- A first single-market deployment must explicitly set `STREAMX_DEFAULT_TERRITORY_CODE` (for example `TR` only when the licence is valid for Türkiye). For per-viewer geography, `STREAMX_TRUST_CF_IP_COUNTRY=true` makes the API require Cloudflare's `CF-IPCountry` header instead; do not enable this until the Render origin is restricted so clients cannot bypass Cloudflare and spoof that header. If no trusted territory can be resolved, playback fails closed.
+- Production currently remains closed earlier in the request with `503 SECURE_PLAYBACK_DELIVERY_NOT_CONFIGURED`; rights checks are an additional gate and do not replace the still-required secure HLS/DASH delivery gateway.
 - Sports fixture data may be shown without a broadcast link; never label a match as watchable unless a separately licensed broadcast channel is linked.
 - Provider outages must not fabricate fixtures, scores, availability, or stream status.
 - Store provider IDs and sync history so catalog updates are repeatable and idempotent.
