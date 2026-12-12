@@ -230,12 +230,14 @@ async function upsertFixture(providerId: string, fixture: JsonRecord): Promise<'
 async function syncRange(providerId: string, token: string, startDate: string, endDate: string, fetchImpl: typeof fetch): Promise<SportmonksSyncResult> {
   const result = emptyResult();
   let page = 1;
+  let cursor = '';
   let hasMore = true;
   while (hasMore && page <= 20) {
     const url = new URL(`https://api.sportmonks.com/v3/football/fixtures/between/${startDate}/${endDate}`);
     url.searchParams.set('include', 'participants;league;season;state;scores;events.type;events.player;venue;round');
     url.searchParams.set('per_page', '50');
-    url.searchParams.set('page', String(page));
+    if (cursor) url.searchParams.set('cursor', cursor);
+    else if (page > 1) url.searchParams.set('page', String(page));
     const body = await requestPage(url, token, fetchImpl);
     result.pages += 1;
     const fixtures = extractFixtures(body);
@@ -246,7 +248,13 @@ async function syncRange(providerId: string, token: string, startDate: string, e
       else if (outcome === 'updated') result.recordsUpdated += 1;
       else result.recordsSkipped += 1;
     }
-    hasMore = asRecord(body.pagination).has_more === true;
+    const pagination = asRecord(body.pagination);
+    hasMore = pagination.has_more === true;
+    cursor = asText(pagination.next_cursor);
+    if (hasMore && !cursor && page >= 1) {
+      // Older API responses may expose offset pagination only.
+      cursor = '';
+    }
     page += 1;
   }
   if (hasMore) throw new Error('SPORTMONKS_SYNC_PAGE_LIMIT_REACHED');
