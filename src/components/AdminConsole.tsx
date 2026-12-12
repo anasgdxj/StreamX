@@ -33,7 +33,8 @@ type AdminTab =
   | 'plans'
   | 'codes'
   | 'users'
-  | 'audit';
+  | 'audit'
+  | 'supply';
 
 interface DashboardStats {
   registeredAccounts: number | null;
@@ -71,6 +72,11 @@ export function AdminConsole({ onExitAdmin }: { onExitAdmin: () => void }) {
   const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
   const [mediaSources, setMediaSources] = useState<MediaSource[]>([]);
   const [stats, setStats] = useState<DashboardStats | null>(null);
+  const [supplyProviders, setSupplyProviders] = useState<Array<{ id: string; slug: string; display_name: string; provider_type: string; status: string; credential_configured: boolean }>>([]);
+  const [supplyRights, setSupplyRights] = useState<Array<{ id: string; target_type: string; target_id: string; territory_code: string; rights_status: string; provider_name: string; contract_reference: string; evidence_url: string }>>([]);
+  const [supplyFixtures, setSupplyFixtures] = useState<Array<{ id: string; starts_at: string; status: string; home_score: number | null; away_score: number | null; competition_name: string | null; home_team: string; away_team: string }>>([]);
+  const [newProvider, setNewProvider] = useState({ slug: '', displayName: '', providerType: 'sports_data', credentialEnvVar: '' });
+  const [newRight, setNewRight] = useState({ providerId: '', targetType: 'movie', targetId: '', territoryCode: 'TR', contractReference: '', evidenceUrl: '' });
 
   const perms = new Set(profile?.permissions || []);
 
@@ -327,6 +333,72 @@ export function AdminConsole({ onExitAdmin }: { onExitAdmin: () => void }) {
     { id: 'users', label: t.admin.tabs.users, icon: Users, show: perms.has('users:read') },
     { id: 'audit', label: t.admin.tabs.audit, icon: ShieldAlert, show: perms.has('audit:read') },
   ];
+
+  navTabs.push({ id: 'supply', label: lang === 'ar' ? 'المزودون والحقوق والرياضة' : lang === 'tr' ? 'Sağlayıcılar ve Haklar' : 'Providers & Rights', icon: Database, show: perms.has('catalog:write') });
+
+  const loadSupplyData = useCallback(async () => {
+    try {
+      const [providersRes, rightsRes, fixturesRes] = await Promise.all([
+        apiFetch('/api/v1/admin/supply/providers'),
+        apiFetch('/api/v1/admin/supply/rights'),
+        apiFetch('/api/v1/admin/supply/sports/fixtures'),
+      ]);
+      if (!providersRes.ok || !rightsRes.ok || !fixturesRes.ok) throw new Error('SUPPLY_DATA_LOAD_FAILED');
+      const [providersData, rightsData, fixturesData] = await Promise.all([providersRes.json(), rightsRes.json(), fixturesRes.json()]);
+      setSupplyProviders(providersData.providers || []);
+      setSupplyRights(rightsData.rights || []);
+      setSupplyFixtures(fixturesData.fixtures || []);
+      if (!newRight.providerId && providersData.providers?.[0]?.id) setNewRight((current) => ({ ...current, providerId: providersData.providers[0].id }));
+    } catch (error) {
+      setStatusMessage(error instanceof Error ? error.message : 'SUPPLY_DATA_LOAD_FAILED');
+    }
+  }, [newRight.providerId]);
+
+  useEffect(() => {
+    if (tab === 'supply') void loadSupplyData();
+  }, [tab, loadSupplyData]);
+
+  const handleCreateProvider = async (event: React.FormEvent) => {
+    event.preventDefault();
+    setStatusMessage(null);
+    try {
+      const response = await apiFetch('/api/v1/admin/supply/providers', { method: 'POST', body: JSON.stringify(newProvider) });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || 'PROVIDER_CREATE_FAILED');
+      setNewProvider({ slug: '', displayName: '', providerType: 'sports_data', credentialEnvVar: '' });
+      setStatusMessage(lang === 'ar' ? 'تم تسجيل المزود. أضف مفتاحه في أسرار الخادم عند الحاجة.' : 'Provider registered. Add its key to server secrets when available.');
+      await loadSupplyData();
+    } catch (error) {
+      setStatusMessage(error instanceof Error ? error.message : 'PROVIDER_CREATE_FAILED');
+    }
+  };
+
+  const handleRegisterRights = async (event: React.FormEvent) => {
+    event.preventDefault();
+    setStatusMessage(null);
+    try {
+      const response = await apiFetch('/api/v1/admin/supply/rights', { method: 'POST', body: JSON.stringify({ ...newRight, allowedPlatforms: ['web', 'android', 'android_tv'] }) });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || 'RIGHTS_REGISTER_FAILED');
+      setNewRight((current) => ({ ...current, targetId: '', contractReference: '', evidenceUrl: '' }));
+      setStatusMessage(lang === 'ar' ? 'سُجلت الحقوق بحالة معلّقة حتى مراجعة العقد.' : 'Rights registered as pending until contract review.');
+      await loadSupplyData();
+    } catch (error) {
+      setStatusMessage(error instanceof Error ? error.message : 'RIGHTS_REGISTER_FAILED');
+    }
+  };
+
+  const handleApproveRights = async (rightsId: string, contractReference: string, evidenceUrl: string) => {
+    try {
+      const response = await apiFetch(`/api/v1/admin/supply/rights/${rightsId}/approve`, { method: 'POST', body: JSON.stringify({ contractReference, evidenceUrl }) });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || 'RIGHTS_APPROVAL_FAILED');
+      setStatusMessage(lang === 'ar' ? 'تم اعتماد الحقوق بعد إرفاق دليل العقد.' : 'Rights approved with contract evidence.');
+      await loadSupplyData();
+    } catch (error) {
+      setStatusMessage(error instanceof Error ? error.message : 'RIGHTS_APPROVAL_FAILED');
+    }
+  };
 
   const visibleTabs = navTabs.filter((n) => n.show);
 
@@ -957,6 +1029,36 @@ export function AdminConsole({ onExitAdmin }: { onExitAdmin: () => void }) {
                 </div>
               </div>
             ))}
+          </div>
+        )}
+
+        {tab === 'supply' && (
+          <div className="space-y-6">
+            <section className="bg-[#101216] border border-white/[0.08] rounded-xl p-5 space-y-4">
+              <div><h2 className="font-semibold">{lang === 'ar' ? 'تسجيل مزود محتوى أو بيانات' : 'Register a content or data provider'}</h2><p className="text-xs text-[#9AA2B1] mt-1">{lang === 'ar' ? 'لا تحفظ مفاتيح API هنا. ضعها في متغيرات بيئة الخادم فقط.' : 'API keys are never stored here. Configure them only as server environment variables.'}</p></div>
+              <form onSubmit={handleCreateProvider} className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                <input required value={newProvider.slug} onChange={(e) => setNewProvider({ ...newProvider, slug: e.target.value })} placeholder="provider-slug" className="bg-[#07080A] border border-white/10 rounded-lg px-3 py-2 text-sm" />
+                <input required value={newProvider.displayName} onChange={(e) => setNewProvider({ ...newProvider, displayName: e.target.value })} placeholder={lang === 'ar' ? 'اسم المزود' : 'Provider display name'} className="bg-[#07080A] border border-white/10 rounded-lg px-3 py-2 text-sm" />
+                <select value={newProvider.providerType} onChange={(e) => setNewProvider({ ...newProvider, providerType: e.target.value })} className="bg-[#07080A] border border-white/10 rounded-lg px-3 py-2 text-sm"><option value="sports_data">Sports data</option><option value="metadata">Metadata</option><option value="streaming">Streaming / CDN</option><option value="hybrid">Hybrid</option></select>
+                <input value={newProvider.credentialEnvVar} onChange={(e) => setNewProvider({ ...newProvider, credentialEnvVar: e.target.value.toUpperCase() })} placeholder="API_KEY_ENV_VAR (optional)" className="bg-[#07080A] border border-white/10 rounded-lg px-3 py-2 text-sm" />
+                <button type="submit" className="md:col-span-2 justify-self-start px-4 py-2 bg-[#E5A93B] text-[#07080A] rounded-lg text-sm font-bold">{lang === 'ar' ? 'تسجيل المزود' : 'Register provider'}</button>
+              </form>
+              <div className="grid sm:grid-cols-2 gap-3">{supplyProviders.map((provider) => <div key={provider.id} className="rounded-lg border border-white/10 p-3 text-sm"><div className="font-semibold">{provider.display_name}</div><div className="text-xs text-[#9AA2B1]">{provider.slug} · {provider.provider_type}</div><div className="mt-2 text-xs">{provider.status} · {provider.credential_configured ? 'Credential configured' : 'Credential missing'}</div></div>)}</div>
+            </section>
+            <section className="bg-[#101216] border border-white/[0.08] rounded-xl p-5 space-y-4">
+              <div><h2 className="font-semibold">{lang === 'ar' ? 'تسجيل حقوق العرض' : 'Register distribution rights'}</h2><p className="text-xs text-[#9AA2B1] mt-1">{lang === 'ar' ? 'تبدأ الحقوق معلّقة ولا تصبح فعالة إلا بعد إضافة مرجع العقد ورابط الدليل.' : 'Rights start pending and require a contract reference and evidence URL before activation.'}</p></div>
+              <form onSubmit={handleRegisterRights} className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                <select required value={newRight.providerId} onChange={(e) => setNewRight({ ...newRight, providerId: e.target.value })} className="bg-[#07080A] border border-white/10 rounded-lg px-3 py-2 text-sm"><option value="">Select provider</option>{supplyProviders.map((p) => <option key={p.id} value={p.id}>{p.display_name}</option>)}</select>
+                <select value={newRight.targetType} onChange={(e) => setNewRight({ ...newRight, targetType: e.target.value })} className="bg-[#07080A] border border-white/10 rounded-lg px-3 py-2 text-sm"><option value="movie">Movie</option><option value="series">Series</option><option value="episode">Episode</option><option value="channel">Channel</option><option value="sports_event">Sports event</option></select>
+                <input required value={newRight.targetId} onChange={(e) => setNewRight({ ...newRight, targetId: e.target.value })} placeholder="Internal content ID" className="bg-[#07080A] border border-white/10 rounded-lg px-3 py-2 text-sm" />
+                <input required value={newRight.territoryCode} onChange={(e) => setNewRight({ ...newRight, territoryCode: e.target.value.toUpperCase() })} placeholder="Territory code (TR)" className="bg-[#07080A] border border-white/10 rounded-lg px-3 py-2 text-sm" />
+                <input value={newRight.contractReference} onChange={(e) => setNewRight({ ...newRight, contractReference: e.target.value })} placeholder="Contract reference (optional until review)" className="bg-[#07080A] border border-white/10 rounded-lg px-3 py-2 text-sm" />
+                <input value={newRight.evidenceUrl} onChange={(e) => setNewRight({ ...newRight, evidenceUrl: e.target.value })} placeholder="Evidence URL (optional until review)" className="bg-[#07080A] border border-white/10 rounded-lg px-3 py-2 text-sm" />
+                <button type="submit" disabled={!newRight.providerId} className="md:col-span-2 justify-self-start px-4 py-2 bg-[#E5A93B] text-[#07080A] rounded-lg text-sm font-bold disabled:opacity-40">{lang === 'ar' ? 'إضافة سجل حقوق معلّق' : 'Add pending rights record'}</button>
+              </form>
+              <div className="space-y-2">{supplyRights.map((right) => <div key={right.id} className="rounded-lg border border-white/10 p-3 flex flex-wrap items-center justify-between gap-3 text-xs"><div><div className="font-semibold">{right.target_type}: {right.target_id} · {right.territory_code}</div><div className="text-[#9AA2B1]">{right.provider_name} · {right.rights_status}</div></div>{right.rights_status === 'pending' && right.contract_reference && right.evidence_url && <button type="button" onClick={() => void handleApproveRights(right.id, right.contract_reference, right.evidence_url)} className="px-3 py-1.5 bg-[#E5A93B] text-[#07080A] rounded-md font-semibold">Approve evidence</button>}</div>)}</div>
+            </section>
+            <section className="bg-[#101216] border border-white/[0.08] rounded-xl p-5 space-y-3"><h2 className="font-semibold">{lang === 'ar' ? 'المباريات والنتائج' : 'Sports fixtures & results'}</h2><p className="text-xs text-[#9AA2B1]">{lang === 'ar' ? 'بيانات المباريات منفصلة عن حقوق بث الفيديو.' : 'Fixture data is separate from live video broadcast rights.'}</p>{supplyFixtures.length === 0 ? <p className="text-sm text-[#9AA2B1]">{lang === 'ar' ? 'لا توجد مباريات مستوردة بعد. يلزم ربط مزود بيانات رياضية.' : 'No fixtures imported yet. A sports-data provider must be connected.'}</p> : supplyFixtures.map((fixture) => <div key={fixture.id} className="flex flex-wrap justify-between gap-2 border-t border-white/10 pt-3 text-sm"><span>{fixture.home_team} – {fixture.away_team}</span><span className="font-mono-tabular">{fixture.home_score ?? '—'} : {fixture.away_score ?? '—'} · {fixture.status}</span></div>)}</section>
           </div>
         )}
 
