@@ -1266,6 +1266,13 @@ test('Content supply admin APIs keep provider secrets server-side and require ev
       "SELECT event_type FROM sports_fixture_events WHERE external_id='883'",
     );
     assert.equal(importedEvent.rows[0].event_type, 'Goal');
+    const repeatedSync = await api('POST', '/api/v1/admin/supply/sports/sync', {
+      token: owner.token, body: { startDate: '2026-12-12', endDate: '2026-12-12' },
+    });
+    assert.equal(repeatedSync.status, 200);
+    assert.equal(repeatedSync.json.recordsUpdated, 1);
+    const fixtureCount = await dbQuery<{ count: number }>("SELECT COUNT(*)::int AS count FROM sports_fixtures WHERE external_id='880001'");
+    assert.equal(fixtureCount.rows[0].count, 1);
 
     const rights = await api('POST', '/api/v1/admin/supply/rights', {
       token: owner.token,
