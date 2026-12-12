@@ -9,6 +9,7 @@ import { createRateLimiter, resetAllRateLimiters, strictCorsMiddleware } from '.
 import { isEligibleFirebaseIdentity } from '../middleware/authRbac.ts';
 import { setAuthEmailTransportForTests } from '../services/emailService.ts';
 import { signPlaybackSession, verifyPlaybackToken } from '../mediaRegistry.ts';
+import { isPreviewUnproxiedPlaybackEnabled } from '../routes/apiV1.ts';
 import { isAllowedMediaSourceUrl } from '../security/mediaSourceUrl.ts';
 import {
   setPaymentProviderForTests,
@@ -718,6 +719,14 @@ test('Subscriptions, Activation Codes, Expired/Cancelled blocking, and Device Li
   const admin = await registerAndLogin('owner@streamx.test', 'OwnerPass!2026', 'Owner');
   await dbQuery(`UPDATE users SET role_id = 'role_super_admin' WHERE id = $1`, [admin.userId]);
 
+  const adminPaidContentPlay = await api('POST', '/api/v1/playback/authorize', {
+    token: admin.token,
+    body: { targetType: 'channel', targetId: 'ch_arabia_cinema', deviceId: 'admin-preview-device' },
+  });
+  assert.equal(adminPaidContentPlay.status, 200);
+  assert.equal(adminPaidContentPlay.json.authorized, true);
+  assert.ok(String(adminPaidContentPlay.json.streamUrl).includes('.m3u8'));
+
   const viewer = await registerAndLogin('subviewer@streamx.test', 'ViewerPass!2026', 'Sub Viewer');
 
   // Unauthenticated playback for paid channel -> 401
@@ -1119,68 +1128,61 @@ test('Phase 3 APIs: EPG schedules, title details + seasons + similar, lastChanne
   assert.equal(tamperedVerify.status, 401);
 });
 
-test('Production playback stays closed by default and allows subscription-free admin playback only on the exact preview origin', async () => {
-  const keys = [
-    'NODE_ENV',
-    'APP_URL',
-    'CORS_ORIGINS',
-    'STREAMX_ENABLE_PREVIEW_UNPROXIED_PLAYBACK',
-  ] as const;
+test('Unproxied playback preview switch requires the explicit flag and exact UI origin', () => {
+  const keys = ['APP_URL', 'CORS_ORIGINS', 'STREAMX_ENABLE_PREVIEW_UNPROXIED_PLAYBACK'] as const;
   const previous = new Map(keys.map((key) => [key, process.env[key]]));
   try {
-    const admin = await registerAndLogin('preview-admin@streamx.test', 'PreviewAdmin!2026', 'Preview Admin');
-    await dbQuery("UPDATE users SET role_id = 'role_super_admin' WHERE id = $1", [admin.userId]);
-
-    process.env.NODE_ENV = 'production';
     delete process.env.STREAMX_ENABLE_PREVIEW_UNPROXIED_PLAYBACK;
-
-    const closed = await api('POST', '/api/v1/playback/authorize', {
-      body: {
-        targetType: 'channel',
-        targetId: 'ch_streamx_news_intl',
-        deviceId: 'production-test-device',
-      },
-    });
-    assert.equal(closed.status, 503);
-    assert.match(String(closed.headers.cacheControl), /no-store/);
-    assert.equal(closed.json.error, 'SECURE_PLAYBACK_DELIVERY_NOT_CONFIGURED');
-    assert.equal(JSON.stringify(closed.json).includes('https://'), false);
-    assert.equal(JSON.stringify(closed.json).includes('.m3u8'), false);
-
     process.env.APP_URL = 'https://streamx-ui-preview.onrender.com';
     process.env.CORS_ORIGINS = 'https://streamx-ui-preview.onrender.com';
-    process.env.STREAMX_ENABLE_PREVIEW_UNPROXIED_PLAYBACK = 'true';
+    assert.equal(isPreviewUnproxiedPlaybackEnabled(), false);
 
-    const adminPlay = await api('POST', '/api/v1/playback/authorize', {
-      token: admin.token,
-      body: {
-        targetType: 'movie',
-        targetId: 'title_desert_lantern',
-        deviceId: 'preview-admin-device',
-      },
-    });
-    assert.equal(adminPlay.status, 200);
-    assert.equal(adminPlay.json.authorized, true);
-    assert.ok(String(adminPlay.json.streamUrl).startsWith('https://'));
-    assert.ok(String(adminPlay.json.playbackToken).length > 16);
+    process.env.STREAMX_ENABLE_PREVIEW_UNPROXIED_PLAYBACK = 'true';
+    assert.equal(isPreviewUnproxiedPlaybackEnabled(), true);
 
     process.env.APP_URL = 'https://streamx.example.com';
-    const productionOriginPlay = await api('POST', '/api/v1/playback/authorize', {
-      token: admin.token,
-      body: {
-        targetType: 'movie',
-        targetId: 'title_desert_lantern',
-        deviceId: 'preview-admin-device',
-      },
-    });
-    assert.equal(productionOriginPlay.status, 503);
-    assert.equal(productionOriginPlay.json.error, 'SECURE_PLAYBACK_DELIVERY_NOT_CONFIGURED');
-    assert.equal(JSON.stringify(productionOriginPlay.json).includes('.m3u8'), false);
+    assert.equal(isPreviewUnproxiedPlaybackEnabled(), false);
+
+    process.env.APP_URL = 'https://streamx-ui-preview.onrender.com';
+    process.env.CORS_ORIGINS = 'https://attacker.example.com';
+    assert.equal(isPreviewUnproxiedPlaybackEnabled(), false);
   } finally {
     for (const key of keys) {
       const value = previous.get(key);
       if (value === undefined) delete process.env[key];
       else process.env[key] = value;
     }
+  }
+});
+
+test('Production playback authorization fails closed before exposing any upstream media URL', async () => {
+  const previousNodeEnv = process.env.NODE_ENV;
+  const previousFlag = process.env.STREAMX_ENABLE_PREVIEW_UNPROXIED_PLAYBACK;
+  const previousAppUrl = process.env.APP_URL;
+  const previousCorsOrigins = process.env.CORS_ORIGINS;
+  try {
+    process.env.NODE_ENV = 'production';
+    delete process.env.STREAMX_ENABLE_PREVIEW_UNPROXIED_PLAYBACK;
+    const response = await api('POST', '/api/v1/playback/authorize', {
+      body: {
+        targetType: 'channel',
+        targetId: 'ch_streamx_news_intl',
+        deviceId: 'production-test-device',
+      },
+    });
+    assert.equal(response.status, 503);
+    assert.match(String(response.headers.cacheControl), /no-store/);
+    assert.equal(response.json.error, 'SECURE_PLAYBACK_DELIVERY_NOT_CONFIGURED');
+    assert.equal(JSON.stringify(response.json).includes('https://'), false);
+    assert.equal(JSON.stringify(response.json).includes('.m3u8'), false);
+  } finally {
+    if (previousNodeEnv === undefined) delete process.env.NODE_ENV;
+    else process.env.NODE_ENV = previousNodeEnv;
+    if (previousFlag === undefined) delete process.env.STREAMX_ENABLE_PREVIEW_UNPROXIED_PLAYBACK;
+    else process.env.STREAMX_ENABLE_PREVIEW_UNPROXIED_PLAYBACK = previousFlag;
+    if (previousAppUrl === undefined) delete process.env.APP_URL;
+    else process.env.APP_URL = previousAppUrl;
+    if (previousCorsOrigins === undefined) delete process.env.CORS_ORIGINS;
+    else process.env.CORS_ORIGINS = previousCorsOrigins;
   }
 });
