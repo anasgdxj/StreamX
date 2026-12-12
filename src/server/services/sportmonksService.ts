@@ -85,6 +85,7 @@ function validateDateRange(startDate: string, endDate: string): void {
   if (!datePattern.test(startDate) || !datePattern.test(endDate)) throw new Error('INVALID_SYNC_DATE_RANGE');
   const start = new Date(`${startDate}T00:00:00Z`);
   const end = new Date(`${endDate}T00:00:00Z`);
+  if (start.toISOString().slice(0, 10) !== startDate || end.toISOString().slice(0, 10) !== endDate) throw new Error('INVALID_SYNC_DATE_RANGE');
   const days = (end.getTime() - start.getTime()) / 86_400_000;
   if (!Number.isFinite(days) || days < 0 || days > 31) throw new Error('SYNC_RANGE_MUST_BE_WITHIN_31_DAYS');
 }
