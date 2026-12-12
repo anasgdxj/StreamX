@@ -104,6 +104,78 @@ export function createApiV1Router(): Router {
     }
   });
 
+  // Public match centre data only. Never exposes stream URLs or implies broadcast availability.
+  router.get('/sports/fixtures', async (req, res) => {
+    const datePattern = /^\d{4}-\d{2}-\d{2}$/;
+    const from = typeof req.query.from === 'string' ? req.query.from : '';
+    const to = typeof req.query.to === 'string' ? req.query.to : '';
+    if ((from && !datePattern.test(from)) || (to && !datePattern.test(to))) {
+      res.status(400).json({ error: 'INVALID_SPORTS_DATE_FILTER' });
+      return;
+    }
+    try {
+      const result = await dbQuery(
+        `SELECT f.id,f.starts_at,f.status,f.home_score,f.away_score,f.elapsed_minute,
+                c.name AS competition_name,c.country_name AS competition_country,c.logo_url AS competition_logo,
+                f.round_label,ht.name AS home_team,ht.logo_url AS home_logo,
+                at.name AS away_team,at.logo_url AS away_logo
+         FROM sports_fixtures f
+         LEFT JOIN sports_competitions c ON c.id=f.competition_id
+         JOIN sports_teams ht ON ht.id=f.home_team_id
+         JOIN sports_teams at ON at.id=f.away_team_id
+         WHERE f.starts_at >= COALESCE($1::date::timestamptz, NOW() - INTERVAL '7 days')
+           AND f.starts_at < COALESCE(($2::date + INTERVAL '1 day')::timestamptz, NOW() + INTERVAL '14 days')
+         ORDER BY CASE WHEN f.status IN ('live','halftime') THEN 0 WHEN f.status='scheduled' THEN 1 ELSE 2 END,
+                  f.starts_at ASC
+         LIMIT 150`,
+        [from || null,to || null],
+      );
+      res.setHeader('Cache-Control', 'public, max-age=20, stale-while-revalidate=40');
+      res.json({ fixtures: result.rows, videoBroadcastRightsGranted: false, videoStreamsIncluded: false });
+    } catch (error) {
+      console.error('Public sports fixtures failed:', error);
+      res.status(503).json({ error: 'SPORTS_FIXTURES_UNAVAILABLE' });
+    }
+  });
+
+  router.get('/sports/fixtures/:fixtureId', async (req, res) => {
+    const fixtureId = typeof req.params.fixtureId === 'string' ? req.params.fixtureId : '';
+    if (!/^[a-zA-Z0-9_-]{2,100}$/.test(fixtureId)) {
+      res.status(400).json({ error: 'INVALID_FIXTURE_ID' });
+      return;
+    }
+    try {
+      const fixtureResult = await dbQuery<Record<string, unknown>>(
+        `SELECT f.id,f.starts_at,f.status,f.home_score,f.away_score,f.elapsed_minute,
+                f.venue_name,f.round_label,f.timezone_name,
+                c.name AS competition_name,c.logo_url AS competition_logo,
+                ht.name AS home_team,ht.logo_url AS home_logo,
+                at.name AS away_team,at.logo_url AS away_logo
+         FROM sports_fixtures f
+         LEFT JOIN sports_competitions c ON c.id=f.competition_id
+         JOIN sports_teams ht ON ht.id=f.home_team_id
+         JOIN sports_teams at ON at.id=f.away_team_id
+         WHERE f.id=$1 LIMIT 1`, [fixtureId],
+      );
+      const fixture = fixtureResult.rows[0];
+      if (!fixture) {
+        res.status(404).json({ error: 'FIXTURE_NOT_FOUND' });
+        return;
+      }
+      const eventResult = await dbQuery<Record<string, unknown>>(
+        `SELECT e.id,e.event_type,e.elapsed_minute,e.player_name,e.detail,t.name AS team_name
+         FROM sports_fixture_events e LEFT JOIN sports_teams t ON t.id=e.team_id
+         WHERE e.fixture_id=$1 ORDER BY e.elapsed_minute ASC NULLS LAST,e.created_at ASC LIMIT 100`,
+        [fixtureId],
+      );
+      res.setHeader('Cache-Control', 'public, max-age=15, stale-while-revalidate=30');
+      res.json({ fixture: { ...fixture, events: eventResult.rows }, videoBroadcastRightsGranted: false, videoStreamsIncluded: false });
+    } catch (error) {
+      console.error('Public sports fixture details failed:', error);
+      res.status(503).json({ error: 'SPORTS_FIXTURE_DETAILS_UNAVAILABLE' });
+    }
+  });
+
   // Public catalog metadata ONLY (never exposes protected media_sources stream URLs)
   router.get('/catalog', async (req, res) => {
     try {
