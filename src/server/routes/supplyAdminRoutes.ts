@@ -178,7 +178,7 @@ export function createSupplyAdminRouter(): Router {
     }
   });
 
-  router.post('/rights/:rightsId/approve', requirePermission('catalog:write'), async (req, res) => {
+  router.post('/rights/:rightsId/approve', requirePermission('roles:manage'), async (req, res) => {
     const evidence = z.object({
       contractReference: z.string().trim().min(3).max(200),
       evidenceUrl: z.string().trim().url().max(1000),
@@ -256,25 +256,30 @@ export function createSupplyAdminRouter(): Router {
         res.status(409).json({ error: 'SPORTMONKS_CREDENTIAL_MISSING', requiredEnvVar: credentialEnvVar });
         return;
       }
-      await dbQuery(
-        `UPDATE provider_sync_runs SET status='failed',finished_at=NOW(),error_code='SYNC_STALE_TIMEOUT',
-         error_summary='Previous synchronization exceeded the 20-minute execution window'
-         WHERE provider_id=$1 AND sync_kind='sports_fixtures' AND status='running'
-           AND started_at < NOW() - INTERVAL '20 minutes'`, [provider.id],
-      );
-      const activeRun = await dbQuery<{ id: string }>(
-        `SELECT id FROM provider_sync_runs WHERE provider_id=$1 AND sync_kind='sports_fixtures'
-         AND status='running' LIMIT 1`, [provider.id],
-      );
-      if (activeRun.rows[0]) {
-        res.status(409).json({ error: 'SPORTMONKS_SYNC_ALREADY_RUNNING', runId: activeRun.rows[0].id });
+      const runId = `sync_${crypto.randomUUID()}`;
+      const activeRunId = await withDbTransaction(async (tx) => {
+        await tx.query('SELECT id FROM content_providers WHERE id=$1 FOR UPDATE', [provider.id]);
+        await tx.query(
+          `UPDATE provider_sync_runs SET status='failed',finished_at=NOW(),error_code='SYNC_STALE_TIMEOUT',
+           error_summary='Previous synchronization exceeded the 20-minute execution window'
+           WHERE provider_id=$1 AND sync_kind='sports_fixtures' AND status='running'
+             AND started_at < NOW() - INTERVAL '20 minutes'`, [provider.id],
+        );
+        const active = await tx.query<{ id: string }>(
+          `SELECT id FROM provider_sync_runs WHERE provider_id=$1 AND sync_kind='sports_fixtures'
+           AND status='running' LIMIT 1`, [provider.id],
+        );
+        if (active.rows[0]) return active.rows[0].id;
+        await tx.query(
+          `INSERT INTO provider_sync_runs (id,provider_id,sync_kind,status) VALUES ($1,$2,'sports_fixtures','running')`,
+          [runId,provider.id],
+        );
+        return null;
+      });
+      if (activeRunId) {
+        res.status(409).json({ error: 'SPORTMONKS_SYNC_ALREADY_RUNNING', runId: activeRunId });
         return;
       }
-      const runId = `sync_${crypto.randomUUID()}`;
-      await dbQuery(
-        `INSERT INTO provider_sync_runs (id,provider_id,sync_kind,status) VALUES ($1,$2,'sports_fixtures','running')`,
-        [runId,provider.id],
-      );
       try {
         const result = await syncSportmonksFixtures({
           providerId: provider.id, token,
@@ -282,13 +287,15 @@ export function createSupplyAdminRouter(): Router {
         });
         await withDbTransaction(async (tx) => {
           await tx.query(
-            `UPDATE provider_sync_runs SET status='succeeded',finished_at=NOW(),records_seen=$1,
-             records_created=$2,records_updated=$3,records_skipped=$4 WHERE id=$5`,
-            [result.recordsSeen,result.recordsCreated,result.recordsUpdated,result.recordsSkipped,runId],
+            `UPDATE provider_sync_runs SET status=$1,finished_at=NOW(),records_seen=$2,
+             records_created=$3,records_updated=$4,records_skipped=$5,error_code=$6 WHERE id=$7`,
+            [result.liveScoresWarning ? 'partial' : 'succeeded',result.recordsSeen,result.recordsCreated,result.recordsUpdated,
+              result.recordsSkipped,result.liveScoresWarning || '',runId],
           );
           await tx.query(
-            `UPDATE content_providers SET last_synced_at=NOW(),last_sync_status='success',last_sync_error_code='',
-             status='active',updated_at=NOW() WHERE id=$1`, [provider.id],
+            `UPDATE content_providers SET last_synced_at=NOW(),last_sync_status=$1,last_sync_error_code=$2,
+             status=CASE WHEN $1='success' THEN 'active' WHEN $1='partial' THEN 'configured' ELSE status END,updated_at=NOW() WHERE id=$3`,
+            [result.liveScoresWarning ? 'partial' : 'success',result.liveScoresWarning || '',provider.id],
           );
         });
         res.json({ ok: true, runId, provider: 'sportmonks', ...result, videoBroadcastRightsGranted: false });
@@ -310,6 +317,22 @@ export function createSupplyAdminRouter(): Router {
     } catch (error) {
       console.error('Sports provider sync setup failed:', error);
       res.status(503).json({ error: 'SPORTS_SYNC_UNAVAILABLE' });
+    }
+  });
+
+  router.get('/sports/sync-runs', requirePermission('catalog:write'), async (_req, res) => {
+    try {
+      const result = await dbQuery(
+        `SELECT r.id,r.sync_kind,r.status,r.started_at,r.finished_at,r.records_seen,r.records_created,
+                r.records_updated,r.records_skipped,r.error_code,r.error_summary,p.display_name AS provider_name
+         FROM provider_sync_runs r JOIN content_providers p ON p.id=r.provider_id
+         WHERE p.slug='sportmonks' ORDER BY r.started_at DESC LIMIT 20`,
+      );
+      res.setHeader('Cache-Control', 'private, no-store');
+      res.json({ runs: result.rows });
+    } catch (error) {
+      console.error('List sports sync runs failed:', error);
+      res.status(503).json({ error: 'SPORTS_SYNC_HISTORY_UNAVAILABLE' });
     }
   });
 
@@ -341,7 +364,7 @@ export function createSupplyAdminRouter(): Router {
          JOIN sports_teams ht ON ht.id=f.home_team_id
          JOIN sports_teams at ON at.id=f.away_team_id
          WHERE ($1='' OR f.status=$1)
-         ORDER BY f.starts_at DESC LIMIT 250`,
+         ORDER BY CASE WHEN f.status IN ('live','halftime') THEN 0 ELSE 1 END,f.starts_at ASC LIMIT 250`,
         [status],
       );
       res.json({ fixtures: result.rows, videoBroadcastsRequireSeparatelyApprovedRights: true });
