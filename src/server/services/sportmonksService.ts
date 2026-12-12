@@ -195,7 +195,7 @@ async function upsertFixture(providerId: string, fixture: JsonRecord): Promise<'
          ON CONFLICT (provider_id,external_id) DO UPDATE SET event_type=EXCLUDED.event_type,
           elapsed_minute=EXCLUDED.elapsed_minute,player_name=EXCLUDED.player_name,detail=EXCLUDED.detail,
           occurred_at=EXCLUDED.occurred_at`,
-        [`event_sm_${eventId}`,id,providerId,eventId,mapEventType(event),
+        [stableProviderId('event_sm', providerId, eventId),id,providerId,eventId,mapEventType(event),
           asNumber(event.minute),eventTeamId,asText(asRecord(event.player).name),asText(event.info || event.description),
           safeDate(event.added_at)],
       );
