@@ -77,6 +77,8 @@ export function AdminConsole({ onExitAdmin }: { onExitAdmin: () => void }) {
   const [supplyFixtures, setSupplyFixtures] = useState<Array<{ id: string; starts_at: string; status: string; home_score: number | null; away_score: number | null; competition_name: string | null; home_team: string; away_team: string }>>([]);
   const [newProvider, setNewProvider] = useState({ slug: '', displayName: '', providerType: 'sports_data', credentialEnvVar: '' });
   const [newRight, setNewRight] = useState({ providerId: '', targetType: 'movie', targetId: '', territoryCode: 'TR', contractReference: '', evidenceUrl: '' });
+  const [sportsSyncRange, setSportsSyncRange] = useState({ startDate: new Date().toISOString().slice(0, 10), endDate: new Date().toISOString().slice(0, 10) });
+  const [sportsSyncing, setSportsSyncing] = useState(false);
 
   const perms = new Set(profile?.permissions || []);
 
@@ -385,6 +387,25 @@ export function AdminConsole({ onExitAdmin }: { onExitAdmin: () => void }) {
       await loadSupplyData();
     } catch (error) {
       setStatusMessage(error instanceof Error ? error.message : 'RIGHTS_REGISTER_FAILED');
+    }
+  };
+
+  const handleSportsSync = async (event: React.FormEvent) => {
+    event.preventDefault();
+    setSportsSyncing(true);
+    setStatusMessage(null);
+    try {
+      const response = await apiFetch('/api/v1/admin/supply/sports/sync', { method: 'POST', body: JSON.stringify(sportsSyncRange) });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || 'SPORTS_SYNC_FAILED');
+      setStatusMessage(lang === 'ar'
+        ? `اكتملت المزامنة: ${data.recordsCreated} جديد، ${data.recordsUpdated} محدّث، ${data.recordsSkipped} متجاوز.`
+        : `Sync complete: ${data.recordsCreated} created, ${data.recordsUpdated} updated, ${data.recordsSkipped} skipped.`);
+      await loadSupplyData();
+    } catch (error) {
+      setStatusMessage(error instanceof Error ? error.message : 'SPORTS_SYNC_FAILED');
+    } finally {
+      setSportsSyncing(false);
     }
   };
 
@@ -1057,6 +1078,14 @@ export function AdminConsole({ onExitAdmin }: { onExitAdmin: () => void }) {
                 <button type="submit" disabled={!newRight.providerId} className="md:col-span-2 justify-self-start px-4 py-2 bg-[#E5A93B] text-[#07080A] rounded-lg text-sm font-bold disabled:opacity-40">{lang === 'ar' ? 'إضافة سجل حقوق معلّق' : 'Add pending rights record'}</button>
               </form>
               <div className="space-y-2">{supplyRights.map((right) => <div key={right.id} className="rounded-lg border border-white/10 p-3 flex flex-wrap items-center justify-between gap-3 text-xs"><div><div className="font-semibold">{right.target_type}: {right.target_id} · {right.territory_code}</div><div className="text-[#9AA2B1]">{right.provider_name} · {right.rights_status}</div></div>{right.rights_status === 'pending' && right.contract_reference && right.evidence_url && <button type="button" onClick={() => void handleApproveRights(right.id, right.contract_reference, right.evidence_url)} className="px-3 py-1.5 bg-[#E5A93B] text-[#07080A] rounded-md font-semibold">Approve evidence</button>}</div>)}</div>
+            </section>
+            <section className="bg-[#101216] border border-white/[0.08] rounded-xl p-5 space-y-4">
+              <div><h2 className="font-semibold">{lang === 'ar' ? 'استيراد المباريات من Sportmonks' : 'Import fixtures from Sportmonks'}</h2><p className="text-xs text-[#9AA2B1] mt-1">{lang === 'ar' ? 'يتطلب تسجيل مزود باسم sportmonks وإضافة SPORTMONKS_TOKEN أو متغير المفتاح المحدد إلى أسرار الخادم. الحد الأقصى 31 يومًا لكل عملية.' : 'Requires a provider with slug sportmonks and its API token configured in server secrets. Maximum 31 days per sync.'}</p></div>
+              <form onSubmit={handleSportsSync} className="flex flex-wrap items-end gap-3">
+                <label className="grid gap-1 text-xs text-[#9AA2B1]">{lang === 'ar' ? 'من تاريخ' : 'Start date'}<input type="date" required value={sportsSyncRange.startDate} onChange={(e) => setSportsSyncRange({ ...sportsSyncRange, startDate: e.target.value })} className="bg-[#07080A] border border-white/10 rounded-lg px-3 py-2 text-sm text-white" /></label>
+                <label className="grid gap-1 text-xs text-[#9AA2B1]">{lang === 'ar' ? 'إلى تاريخ' : 'End date'}<input type="date" required value={sportsSyncRange.endDate} onChange={(e) => setSportsSyncRange({ ...sportsSyncRange, endDate: e.target.value })} className="bg-[#07080A] border border-white/10 rounded-lg px-3 py-2 text-sm text-white" /></label>
+                <button type="submit" disabled={sportsSyncing} className="px-4 py-2 bg-[#E5A93B] text-[#07080A] rounded-lg text-sm font-bold disabled:opacity-50">{sportsSyncing ? (lang === 'ar' ? 'جارٍ الاستيراد…' : 'Syncing…') : (lang === 'ar' ? 'استيراد المباريات' : 'Import fixtures')}</button>
+              </form>
             </section>
             <section className="bg-[#101216] border border-white/[0.08] rounded-xl p-5 space-y-3"><h2 className="font-semibold">{lang === 'ar' ? 'المباريات والنتائج' : 'Sports fixtures & results'}</h2><p className="text-xs text-[#9AA2B1]">{lang === 'ar' ? 'بيانات المباريات منفصلة عن حقوق بث الفيديو.' : 'Fixture data is separate from live video broadcast rights.'}</p>{supplyFixtures.length === 0 ? <p className="text-sm text-[#9AA2B1]">{lang === 'ar' ? 'لا توجد مباريات مستوردة بعد. يلزم ربط مزود بيانات رياضية.' : 'No fixtures imported yet. A sports-data provider must be connected.'}</p> : supplyFixtures.map((fixture) => <div key={fixture.id} className="flex flex-wrap justify-between gap-2 border-t border-white/10 pt-3 text-sm"><span>{fixture.home_team} – {fixture.away_team}</span><span className="font-mono-tabular">{fixture.home_score ?? '—'} : {fixture.away_score ?? '—'} · {fixture.status}</span></div>)}</section>
           </div>
