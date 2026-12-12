@@ -1203,6 +1203,10 @@ test('Content supply admin APIs keep provider secrets server-side and require ev
       token: owner.token, body: { startDate: '2026-12-12', endDate: '2027-02-20' },
     });
     assert.equal(invalidSyncRange.status, 400);
+    const impossibleSyncDate = await api('POST', '/api/v1/admin/supply/sports/sync', {
+      token: owner.token, body: { startDate: '2026-99-99', endDate: '2026-99-99' },
+    });
+    assert.equal(impossibleSyncDate.status, 400);
     const missingSportsProvider = await api('POST', '/api/v1/admin/supply/sports/sync', {
       token: owner.token, body: { startDate: '2026-12-12', endDate: '2026-12-12' },
     });
