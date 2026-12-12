@@ -65,7 +65,7 @@ function buildChannelEpgSchedule(rows: EpgRow[], nowMs = Date.now()): EpgProgram
 
 const PREVIEW_UI_ORIGIN = 'https://streamx-ui-preview.onrender.com';
 
-function isPreviewUnproxiedPlaybackEnabled(): boolean {
+export function isPreviewUnproxiedPlaybackEnabled(): boolean {
   if (process.env.STREAMX_ENABLE_PREVIEW_UNPROXIED_PLAYBACK !== 'true') return false;
   try {
     const appOrigin = new URL(process.env.APP_URL ?? '').origin;
