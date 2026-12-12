@@ -230,7 +230,9 @@ export function createSupplyAdminRouter(): Router {
     const startMs = Date.parse(`${parsed.data.startDate}T00:00:00Z`);
     const endMs = Date.parse(`${parsed.data.endDate}T00:00:00Z`);
     const rangeDays = (endMs - startMs) / 86_400_000;
-    if (!Number.isFinite(rangeDays) || rangeDays < 0 || rangeDays > 31) {
+    const validStartDate = Number.isFinite(startMs) && new Date(startMs).toISOString().slice(0, 10) === parsed.data.startDate;
+    const validEndDate = Number.isFinite(endMs) && new Date(endMs).toISOString().slice(0, 10) === parsed.data.endDate;
+    if (!validStartDate || !validEndDate || !Number.isFinite(rangeDays) || rangeDays < 0 || rangeDays > 31) {
       res.status(400).json({ error: 'SYNC_RANGE_MUST_BE_WITHIN_31_DAYS', maximumDays: 31 });
       return;
     }
@@ -252,6 +254,20 @@ export function createSupplyAdminRouter(): Router {
       const token = process.env[credentialEnvVar]?.trim() || '';
       if (!token) {
         res.status(409).json({ error: 'SPORTMONKS_CREDENTIAL_MISSING', requiredEnvVar: credentialEnvVar });
+        return;
+      }
+      await dbQuery(
+        `UPDATE provider_sync_runs SET status='failed',finished_at=NOW(),error_code='SYNC_STALE_TIMEOUT',
+         error_summary='Previous synchronization exceeded the 20-minute execution window'
+         WHERE provider_id=$1 AND sync_kind='sports_fixtures' AND status='running'
+           AND started_at < NOW() - INTERVAL '20 minutes'`, [provider.id],
+      );
+      const activeRun = await dbQuery<{ id: string }>(
+        `SELECT id FROM provider_sync_runs WHERE provider_id=$1 AND sync_kind='sports_fixtures'
+         AND status='running' LIMIT 1`, [provider.id],
+      );
+      if (activeRun.rows[0]) {
+        res.status(409).json({ error: 'SPORTMONKS_SYNC_ALREADY_RUNNING', runId: activeRun.rows[0].id });
         return;
       }
       const runId = `sync_${crypto.randomUUID()}`;
