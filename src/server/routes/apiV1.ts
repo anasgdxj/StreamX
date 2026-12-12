@@ -109,9 +109,21 @@ export function createApiV1Router(): Router {
     const datePattern = /^\d{4}-\d{2}-\d{2}$/;
     const from = typeof req.query.from === 'string' ? req.query.from : '';
     const to = typeof req.query.to === 'string' ? req.query.to : '';
-    if ((from && !datePattern.test(from)) || (to && !datePattern.test(to))) {
+    const isRealDate = (value: string) => {
+      if (!value) return true;
+      const parsed = new Date(`${value}T00:00:00Z`);
+      return datePattern.test(value) && Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
+    };
+    if (!isRealDate(from) || !isRealDate(to)) {
       res.status(400).json({ error: 'INVALID_SPORTS_DATE_FILTER' });
       return;
+    }
+    if (from && to) {
+      const rangeDays = (Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86_400_000;
+      if (!Number.isFinite(rangeDays) || rangeDays < 0 || rangeDays > 31) {
+        res.status(400).json({ error: 'SPORTS_DATE_RANGE_MUST_BE_WITHIN_31_DAYS' });
+        return;
+      }
     }
     try {
       const result = await dbQuery(
