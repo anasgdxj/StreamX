@@ -213,6 +213,60 @@ export function createApiV1Router(): Router {
   // Public catalog metadata ONLY (never exposes protected media_sources stream URLs)
   router.get('/catalog', async (req, res) => {
     try {
+      const enforceRights = shouldEnforceContentRights();
+      const territoryCode = enforceRights ? resolvePlaybackTerritory(req.headers as Record<string, unknown>) : null;
+      if (enforceRights && !territoryCode) {
+        res.status(503).json({ error: 'CONTENT_CATALOG_TERRITORY_NOT_CONFIGURED' });
+        return;
+      }
+      const rightsParams = enforceRights ? [territoryCode] : [];
+      const channelQuery = enforceRights
+        ? `SELECT c.id,c.slug,c.name_ar,c.name_en,c.name_tr,c.description_ar,c.description_en,c.description_tr,
+                  c.country_id,c.category_id,c.poster_url,c.logo_code,c.stream_status,c.stream_type,c.channel_number,
+                  c.is_free_preview,c.is_featured,c.license_holder,c.is_active
+           FROM channels c WHERE c.is_active=TRUE AND EXISTS (
+             SELECT 1 FROM content_rights cr WHERE cr.target_type='channel' AND cr.target_id=c.id
+               AND cr.territory_code=$1 AND cr.rights_status='active'
+               AND (cr.valid_from IS NULL OR cr.valid_from<=NOW())
+               AND (cr.valid_until IS NULL OR cr.valid_until>NOW())
+               AND CARDINALITY(cr.allowed_platforms)>0 AND cr.allows_live_streaming=TRUE
+           ) ORDER BY c.channel_number`
+        : 'SELECT id,slug,name_ar,name_en,name_tr,description_ar,description_en,description_tr,country_id,category_id,poster_url,logo_code,stream_status,stream_type,channel_number,is_free_preview,is_featured,license_holder,is_active FROM channels WHERE is_active=TRUE ORDER BY channel_number';
+      const movieQuery = enforceRights
+        ? `SELECT m.id,m.slug,m.title_ar,m.title_en,m.title_tr,m.synopsis_ar,m.synopsis_en,m.synopsis_tr,m.poster_url,m.backdrop_url,
+                  m.release_year,m.duration_minutes,m.age_rating,m.original_lang,m.rating_score,m.country_id,m.cast_json,m.stream_type,
+                  m.is_featured,m.is_free_preview,m.license_holder,m.is_active,m.created_at
+           FROM movies m WHERE m.is_active=TRUE AND EXISTS (
+             SELECT 1 FROM content_rights cr WHERE cr.target_type='movie' AND cr.target_id=m.id
+               AND cr.territory_code=$1 AND cr.rights_status='active'
+               AND (cr.valid_from IS NULL OR cr.valid_from<=NOW()) AND (cr.valid_until IS NULL OR cr.valid_until>NOW())
+               AND CARDINALITY(cr.allowed_platforms)>0 AND cr.allows_subscription_streaming=TRUE
+           ) ORDER BY m.is_featured DESC,m.release_year DESC`
+        : 'SELECT id,slug,title_ar,title_en,title_tr,synopsis_ar,synopsis_en,synopsis_tr,poster_url,backdrop_url,release_year,duration_minutes,age_rating,original_lang,rating_score,country_id,cast_json,stream_type,is_featured,is_free_preview,license_holder,is_active,created_at FROM movies WHERE is_active=TRUE ORDER BY is_featured DESC,release_year DESC';
+      const seriesQuery = enforceRights
+        ? `SELECT s.id,s.slug,s.title_ar,s.title_en,s.title_tr,s.synopsis_ar,s.synopsis_en,s.synopsis_tr,s.poster_url,s.backdrop_url,
+                  s.release_year,s.episode_duration_minutes,s.age_rating,s.original_lang,s.rating_score,s.country_id,s.cast_json,s.stream_type,
+                  s.is_featured,s.is_free_preview,s.season_count,s.license_holder,s.is_active,s.created_at
+           FROM series s WHERE s.is_active=TRUE AND (
+             EXISTS (SELECT 1 FROM content_rights cr WHERE cr.target_type='series' AND cr.target_id=s.id
+               AND cr.territory_code=$1 AND cr.rights_status='active' AND (cr.valid_from IS NULL OR cr.valid_from<=NOW())
+               AND (cr.valid_until IS NULL OR cr.valid_until>NOW()) AND CARDINALITY(cr.allowed_platforms)>0
+               AND cr.allows_subscription_streaming=TRUE)
+             OR EXISTS (SELECT 1 FROM episodes e JOIN content_rights cr ON cr.target_type='episode' AND cr.target_id=e.id
+               WHERE e.series_id=s.id AND e.is_active=TRUE AND cr.territory_code=$1 AND cr.rights_status='active'
+                 AND (cr.valid_from IS NULL OR cr.valid_from<=NOW()) AND (cr.valid_until IS NULL OR cr.valid_until>NOW())
+                 AND CARDINALITY(cr.allowed_platforms)>0 AND cr.allows_subscription_streaming=TRUE)
+           ) ORDER BY s.is_featured DESC,s.release_year DESC`
+        : 'SELECT id,slug,title_ar,title_en,title_tr,synopsis_ar,synopsis_en,synopsis_tr,poster_url,backdrop_url,release_year,episode_duration_minutes,age_rating,original_lang,rating_score,country_id,cast_json,stream_type,is_featured,is_free_preview,season_count,license_holder,is_active,created_at FROM series WHERE is_active=TRUE ORDER BY is_featured DESC,release_year DESC';
+      const epgQuery = enforceRights
+        ? `SELECT ep.id,ep.channel_id,ep.slot_index,ep.duration_minutes,ep.title_ar,ep.title_en,ep.title_tr,
+                  ep.description_ar,ep.description_en,ep.description_tr,ep.category_label,ep.is_demo_schedule
+           FROM epg_programs ep WHERE EXISTS (SELECT 1 FROM content_rights cr WHERE cr.target_type='channel'
+             AND cr.target_id=ep.channel_id AND cr.territory_code=$1 AND cr.rights_status='active'
+             AND (cr.valid_from IS NULL OR cr.valid_from<=NOW()) AND (cr.valid_until IS NULL OR cr.valid_until>NOW())
+             AND CARDINALITY(cr.allowed_platforms)>0 AND cr.allows_live_streaming=TRUE)
+           ORDER BY ep.channel_id,ep.slot_index`
+        : 'SELECT id,channel_id,slot_index,duration_minutes,title_ar,title_en,title_tr,description_ar,description_en,description_tr,category_label,is_demo_schedule FROM epg_programs ORDER BY channel_id,slot_index';
       const [
         countriesRes,
         categoriesRes,
@@ -285,7 +339,7 @@ export function createApiV1Router(): Router {
           is_featured: boolean;
           license_holder: string;
           is_active: boolean;
-        }>('SELECT id, slug, name_ar, name_en, name_tr, description_ar, description_en, description_tr, country_id, category_id, poster_url, logo_code, stream_status, stream_type, channel_number, is_free_preview, is_featured, license_holder, is_active FROM channels WHERE is_active = TRUE ORDER BY channel_number'),
+        }>(channelQuery, rightsParams),
         dbQuery<{
           id: string;
           slug: string;
@@ -310,7 +364,7 @@ export function createApiV1Router(): Router {
           license_holder: string;
           is_active: boolean;
           created_at: string;
-        }>('SELECT id, slug, title_ar, title_en, title_tr, synopsis_ar, synopsis_en, synopsis_tr, poster_url, backdrop_url, release_year, duration_minutes, age_rating, original_lang, rating_score, country_id, cast_json, stream_type, is_featured, is_free_preview, license_holder, is_active, created_at FROM movies WHERE is_active = TRUE ORDER BY is_featured DESC, release_year DESC'),
+        }>(movieQuery, rightsParams),
         dbQuery<{
           id: string;
           slug: string;
@@ -336,12 +390,10 @@ export function createApiV1Router(): Router {
           license_holder: string;
           is_active: boolean;
           created_at: string;
-        }>('SELECT id, slug, title_ar, title_en, title_tr, synopsis_ar, synopsis_en, synopsis_tr, poster_url, backdrop_url, release_year, episode_duration_minutes, age_rating, original_lang, rating_score, country_id, cast_json, stream_type, is_featured, is_free_preview, season_count, license_holder, is_active, created_at FROM series WHERE is_active = TRUE ORDER BY is_featured DESC, release_year DESC'),
+        }>(seriesQuery, rightsParams),
         dbQuery<{ movie_id: string; genre_id: string }>('SELECT movie_id, genre_id FROM movie_genres'),
         dbQuery<{ series_id: string; genre_id: string }>('SELECT series_id, genre_id FROM series_genres'),
-        dbQuery<EpgRow>(
-          'SELECT id, channel_id, slot_index, duration_minutes, title_ar, title_en, title_tr, description_ar, description_en, description_tr, category_label, is_demo_schedule FROM epg_programs ORDER BY channel_id, slot_index',
-        ),
+        dbQuery<EpgRow>(epgQuery, rightsParams),
         dbQuery<{ item_id: string; watch_count: number }>(
           'SELECT item_id, COUNT(*)::int AS watch_count FROM watch_history GROUP BY item_id',
         ),
@@ -537,10 +589,25 @@ export function createApiV1Router(): Router {
   });
 
   // Live TV EPG program schedule per channel (never exposes streamUrl)
-  router.get('/channels/epg', async (_req, res) => {
+  router.get('/channels/epg', async (req, res) => {
     try {
+      const enforceRights = shouldEnforceContentRights();
+      const territoryCode = enforceRights ? resolvePlaybackTerritory(req.headers as Record<string, unknown>) : null;
+      if (enforceRights && !territoryCode) {
+        res.status(503).json({ error: 'CONTENT_CATALOG_TERRITORY_NOT_CONFIGURED' });
+        return;
+      }
       const epgRes = await dbQuery<EpgRow>(
-        'SELECT id, channel_id, slot_index, duration_minutes, title_ar, title_en, title_tr, description_ar, description_en, description_tr, category_label, is_demo_schedule FROM epg_programs ORDER BY channel_id, slot_index',
+        enforceRights
+          ? `SELECT ep.id,ep.channel_id,ep.slot_index,ep.duration_minutes,ep.title_ar,ep.title_en,ep.title_tr,
+                    ep.description_ar,ep.description_en,ep.description_tr,ep.category_label,ep.is_demo_schedule
+             FROM epg_programs ep WHERE EXISTS (SELECT 1 FROM content_rights cr
+               WHERE cr.target_type='channel' AND cr.target_id=ep.channel_id AND cr.territory_code=$1
+                 AND cr.rights_status='active' AND (cr.valid_from IS NULL OR cr.valid_from<=NOW())
+                 AND (cr.valid_until IS NULL OR cr.valid_until>NOW()) AND CARDINALITY(cr.allowed_platforms)>0
+                 AND cr.allows_live_streaming=TRUE) ORDER BY ep.channel_id,ep.slot_index`
+          : 'SELECT id,channel_id,slot_index,duration_minutes,title_ar,title_en,title_tr,description_ar,description_en,description_tr,category_label,is_demo_schedule FROM epg_programs ORDER BY channel_id,slot_index',
+        enforceRights ? [territoryCode] : [],
       );
       const grouped = new Map<string, EpgRow[]>();
       for (const row of epgRes.rows) {
@@ -567,6 +634,22 @@ export function createApiV1Router(): Router {
       return;
     }
     try {
+      const enforceRights = shouldEnforceContentRights();
+      const territoryCode = enforceRights ? resolvePlaybackTerritory(req.headers as Record<string, unknown>) : null;
+      if (enforceRights && !territoryCode) {
+        res.status(503).json({ error: 'CONTENT_CATALOG_TERRITORY_NOT_CONFIGURED' });
+        return;
+      }
+      const detailRightsParams = enforceRights ? [territoryCode] : [];
+      const movieDetailQuery = enforceRights
+        ? `SELECT m.id,m.slug,m.title_ar,m.title_en,m.title_tr,m.synopsis_ar,m.synopsis_en,m.synopsis_tr,m.poster_url,m.backdrop_url,m.release_year,m.duration_minutes,m.age_rating,m.original_lang,m.rating_score,m.country_id,m.cast_json,m.stream_type,m.is_featured,m.is_free_preview,m.license_holder,m.is_active FROM movies m WHERE m.is_active=TRUE AND EXISTS (SELECT 1 FROM content_rights cr WHERE cr.target_type='movie' AND cr.target_id=m.id AND cr.territory_code=$1 AND cr.rights_status='active' AND (cr.valid_from IS NULL OR cr.valid_from<=NOW()) AND (cr.valid_until IS NULL OR cr.valid_until>NOW()) AND CARDINALITY(cr.allowed_platforms)>0 AND cr.allows_subscription_streaming=TRUE)`
+        : 'SELECT id,slug,title_ar,title_en,title_tr,synopsis_ar,synopsis_en,synopsis_tr,poster_url,backdrop_url,release_year,duration_minutes,age_rating,original_lang,rating_score,country_id,cast_json,stream_type,is_featured,is_free_preview,license_holder,is_active FROM movies WHERE is_active=TRUE';
+      const seriesDetailQuery = enforceRights
+        ? `SELECT s.id,s.slug,s.title_ar,s.title_en,s.title_tr,s.synopsis_ar,s.synopsis_en,s.synopsis_tr,s.poster_url,s.backdrop_url,s.release_year,s.episode_duration_minutes,s.age_rating,s.original_lang,s.rating_score,s.country_id,s.cast_json,s.stream_type,s.is_featured,s.is_free_preview,s.season_count,s.license_holder,s.is_active FROM series s WHERE s.is_active=TRUE AND (EXISTS (SELECT 1 FROM content_rights cr WHERE cr.target_type='series' AND cr.target_id=s.id AND cr.territory_code=$1 AND cr.rights_status='active' AND (cr.valid_from IS NULL OR cr.valid_from<=NOW()) AND (cr.valid_until IS NULL OR cr.valid_until>NOW()) AND CARDINALITY(cr.allowed_platforms)>0 AND cr.allows_subscription_streaming=TRUE) OR EXISTS (SELECT 1 FROM episodes e JOIN content_rights cr ON cr.target_type='episode' AND cr.target_id=e.id WHERE e.series_id=s.id AND e.is_active=TRUE AND cr.territory_code=$1 AND cr.rights_status='active' AND (cr.valid_from IS NULL OR cr.valid_from<=NOW()) AND (cr.valid_until IS NULL OR cr.valid_until>NOW()) AND CARDINALITY(cr.allowed_platforms)>0 AND cr.allows_subscription_streaming=TRUE))`
+        : 'SELECT id,slug,title_ar,title_en,title_tr,synopsis_ar,synopsis_en,synopsis_tr,poster_url,backdrop_url,release_year,episode_duration_minutes,age_rating,original_lang,rating_score,country_id,cast_json,stream_type,is_featured,is_free_preview,season_count,license_holder,is_active FROM series WHERE is_active=TRUE';
+      const episodeDetailQuery = enforceRights
+        ? `SELECT e.id,e.series_id,e.season_number,e.episode_number,e.title_ar,e.title_en,e.title_tr,e.synopsis_ar,e.synopsis_en,e.synopsis_tr,e.duration_minutes,e.thumbnail_url,e.stream_type,e.is_free_preview FROM episodes e WHERE e.series_id=$1 AND e.is_active=TRUE AND (EXISTS (SELECT 1 FROM content_rights cr WHERE cr.target_type='episode' AND cr.target_id=e.id AND cr.territory_code=$2 AND cr.rights_status='active' AND (cr.valid_from IS NULL OR cr.valid_from<=NOW()) AND (cr.valid_until IS NULL OR cr.valid_until>NOW()) AND CARDINALITY(cr.allowed_platforms)>0 AND cr.allows_subscription_streaming=TRUE) OR EXISTS (SELECT 1 FROM content_rights cr WHERE cr.target_type='series' AND cr.target_id=e.series_id AND cr.territory_code=$2 AND cr.rights_status='active' AND (cr.valid_from IS NULL OR cr.valid_from<=NOW()) AND (cr.valid_until IS NULL OR cr.valid_until>NOW()) AND CARDINALITY(cr.allowed_platforms)>0 AND cr.allows_subscription_streaming=TRUE)) ORDER BY e.season_number,e.episode_number`
+        : `SELECT id,series_id,season_number,episode_number,title_ar,title_en,title_tr,synopsis_ar,synopsis_en,synopsis_tr,duration_minutes,thumbnail_url,stream_type,is_free_preview FROM episodes WHERE series_id=$1 AND is_active=TRUE ORDER BY season_number,episode_number`;
       const [moviesRes, seriesRes, movieGenresRes, seriesGenresRes, seasonsRes, episodesRes, watchCountsRes] =
         await Promise.all([
           dbQuery<{
@@ -592,7 +675,7 @@ export function createApiV1Router(): Router {
             is_free_preview: boolean;
             license_holder: string;
             is_active: boolean;
-          }>('SELECT id, slug, title_ar, title_en, title_tr, synopsis_ar, synopsis_en, synopsis_tr, poster_url, backdrop_url, release_year, duration_minutes, age_rating, original_lang, rating_score, country_id, cast_json, stream_type, is_featured, is_free_preview, license_holder, is_active FROM movies WHERE is_active = TRUE'),
+          }>(movieDetailQuery, detailRightsParams),
           dbQuery<{
             id: string;
             slug: string;
@@ -617,7 +700,7 @@ export function createApiV1Router(): Router {
             season_count: number;
             license_holder: string;
             is_active: boolean;
-          }>('SELECT id, slug, title_ar, title_en, title_tr, synopsis_ar, synopsis_en, synopsis_tr, poster_url, backdrop_url, release_year, episode_duration_minutes, age_rating, original_lang, rating_score, country_id, cast_json, stream_type, is_featured, is_free_preview, season_count, license_holder, is_active FROM series WHERE is_active = TRUE'),
+          }>(seriesDetailQuery, detailRightsParams),
           dbQuery<{ movie_id: string; genre_id: string }>('SELECT movie_id, genre_id FROM movie_genres'),
           dbQuery<{ series_id: string; genre_id: string }>('SELECT series_id, genre_id FROM series_genres'),
           dbQuery<{
@@ -644,14 +727,7 @@ export function createApiV1Router(): Router {
             thumbnail_url: string;
             stream_type: 'hls' | 'dash';
             is_free_preview: boolean;
-          }>(
-            `SELECT id, series_id, season_number, episode_number, title_ar, title_en, title_tr,
-                    synopsis_ar, synopsis_en, synopsis_tr, duration_minutes, thumbnail_url, stream_type, is_free_preview
-             FROM episodes
-             WHERE series_id = $1 AND is_active = TRUE
-             ORDER BY season_number ASC, episode_number ASC`,
-            [titleId],
-          ),
+          }>(episodeDetailQuery, enforceRights ? [titleId,territoryCode] : [titleId]),
           dbQuery<{ item_id: string; watch_count: number }>(
             'SELECT item_id, COUNT(*)::int AS watch_count FROM watch_history GROUP BY item_id',
           ),
@@ -783,6 +859,15 @@ export function createApiV1Router(): Router {
       return;
     }
     try {
+      const enforceRights = shouldEnforceContentRights();
+      const territoryCode = enforceRights ? resolvePlaybackTerritory(req.headers as Record<string, unknown>) : null;
+      if (enforceRights && !territoryCode) {
+        res.status(503).json({ error: 'CONTENT_CATALOG_TERRITORY_NOT_CONFIGURED' });
+        return;
+      }
+      const episodesQuery = enforceRights
+        ? `SELECT e.id,e.series_id,e.season_number,e.episode_number,e.title_ar,e.title_en,e.title_tr,e.synopsis_ar,e.synopsis_en,e.synopsis_tr,e.duration_minutes,e.thumbnail_url,e.stream_type,e.is_free_preview FROM episodes e WHERE e.series_id=$1 AND e.is_active=TRUE AND (EXISTS (SELECT 1 FROM content_rights cr WHERE cr.target_type='episode' AND cr.target_id=e.id AND cr.territory_code=$2 AND cr.rights_status='active' AND (cr.valid_from IS NULL OR cr.valid_from<=NOW()) AND (cr.valid_until IS NULL OR cr.valid_until>NOW()) AND CARDINALITY(cr.allowed_platforms)>0 AND cr.allows_subscription_streaming=TRUE) OR EXISTS (SELECT 1 FROM content_rights cr WHERE cr.target_type='series' AND cr.target_id=e.series_id AND cr.territory_code=$2 AND cr.rights_status='active' AND (cr.valid_from IS NULL OR cr.valid_from<=NOW()) AND (cr.valid_until IS NULL OR cr.valid_until>NOW()) AND CARDINALITY(cr.allowed_platforms)>0 AND cr.allows_subscription_streaming=TRUE)) ORDER BY e.season_number,e.episode_number`
+        : `SELECT id,series_id,season_number,episode_number,title_ar,title_en,title_tr,synopsis_ar,synopsis_en,synopsis_tr,duration_minutes,thumbnail_url,stream_type,is_free_preview FROM episodes WHERE series_id=$1 AND is_active=TRUE ORDER BY season_number,episode_number`;
       const epRes = await dbQuery<{
         id: string;
         series_id: string;
@@ -798,14 +883,7 @@ export function createApiV1Router(): Router {
         thumbnail_url: string;
         stream_type: 'hls' | 'dash';
         is_free_preview: boolean;
-      }>(
-        `SELECT id, series_id, season_number, episode_number, title_ar, title_en, title_tr,
-                synopsis_ar, synopsis_en, synopsis_tr, duration_minutes, thumbnail_url, stream_type, is_free_preview
-         FROM episodes
-         WHERE series_id = $1 AND is_active = TRUE
-         ORDER BY season_number ASC, episode_number ASC`,
-        [titleId],
-      );
+      }>(episodesQuery, enforceRights ? [titleId,territoryCode] : [titleId]);
 
       res.json({
         episodes: epRes.rows.map((e) => ({
@@ -879,8 +957,9 @@ export function createApiV1Router(): Router {
         const rightsResult = await dbQuery<{ allowed: boolean }>(
           `SELECT EXISTS (
              SELECT 1 FROM content_rights
-             WHERE target_type=$1 AND target_id=$2 AND territory_code=$3
-               AND rights_status='active'
+             WHERE ((target_type=$1 AND target_id=$2) OR ($1='episode' AND target_type='series'
+               AND target_id=(SELECT series_id FROM episodes WHERE id=$2 LIMIT 1)))
+               AND territory_code=$3 AND rights_status='active'
                AND (valid_from IS NULL OR valid_from <= NOW())
                AND (valid_until IS NULL OR valid_until > NOW())
                AND $4 = ANY(allowed_platforms)
