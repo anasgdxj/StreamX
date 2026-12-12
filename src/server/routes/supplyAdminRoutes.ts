@@ -48,11 +48,10 @@ export function createSupplyAdminRouter(): Router {
         last_sync_status: string; last_sync_error_code: string; created_at: string; updated_at: string;
       }>('SELECT * FROM content_providers ORDER BY display_name');
       res.setHeader('Cache-Control', 'private, no-store');
-      res.json({ providers: result.rows.map((p) => ({
-        ...p,
-        credential_configured: Boolean(p.credential_env_var && process.env[p.credential_env_var]?.trim()),
-        credential_env_var: p.credential_env_var || null,
-      })) });
+      res.json({ providers: result.rows.map((p) => {
+        const { credential_env_var: envVarName, ...safeProvider } = p;
+        return { ...safeProvider, credential_configured: Boolean(envVarName && process.env[envVarName]?.trim()) };
+      }) });
     } catch (error) {
       console.error('List content providers failed:', error);
       res.status(503).json({ error: 'CONTENT_PROVIDER_REGISTRY_UNAVAILABLE' });
