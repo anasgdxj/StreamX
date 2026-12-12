@@ -47,6 +47,11 @@ interface DashboardStats {
   auditEvents: number | null;
 }
 
+function localDateInputValue(date = new Date()): string {
+  const offsetDate = new Date(date.getTime() - date.getTimezoneOffset() * 60_000);
+  return offsetDate.toISOString().slice(0, 10);
+}
+
 interface PaymentEntry {
   id: string;
   userId: string;
@@ -75,9 +80,10 @@ export function AdminConsole({ onExitAdmin }: { onExitAdmin: () => void }) {
   const [supplyProviders, setSupplyProviders] = useState<Array<{ id: string; slug: string; display_name: string; provider_type: string; status: string; credential_configured: boolean; last_synced_at: string | null; last_sync_status: string; last_sync_error_code: string }>>([]);
   const [supplyRights, setSupplyRights] = useState<Array<{ id: string; target_type: string; target_id: string; territory_code: string; rights_status: string; provider_name: string; contract_reference: string; evidence_url: string }>>([]);
   const [supplyFixtures, setSupplyFixtures] = useState<Array<{ id: string; starts_at: string; status: string; home_score: number | null; away_score: number | null; competition_name: string | null; home_team: string; away_team: string }>>([]);
+  const [supplySyncRuns, setSupplySyncRuns] = useState<Array<{ id: string; status: string; started_at: string; finished_at: string | null; records_seen: number; records_created: number; records_updated: number; records_skipped: number; error_code: string; provider_name: string }>>([]);
   const [newProvider, setNewProvider] = useState({ slug: '', displayName: '', providerType: 'sports_data', credentialEnvVar: '' });
   const [newRight, setNewRight] = useState({ providerId: '', targetType: 'movie', targetId: '', territoryCode: 'TR', contractReference: '', evidenceUrl: '' });
-  const [sportsSyncRange, setSportsSyncRange] = useState({ startDate: new Date().toISOString().slice(0, 10), endDate: new Date().toISOString().slice(0, 10) });
+  const [sportsSyncRange, setSportsSyncRange] = useState({ startDate: localDateInputValue(), endDate: localDateInputValue() });
   const [sportsSyncing, setSportsSyncing] = useState(false);
 
   const perms = new Set(profile?.permissions || []);
@@ -340,16 +346,18 @@ export function AdminConsole({ onExitAdmin }: { onExitAdmin: () => void }) {
 
   const loadSupplyData = useCallback(async () => {
     try {
-      const [providersRes, rightsRes, fixturesRes] = await Promise.all([
+      const [providersRes, rightsRes, fixturesRes, runsRes] = await Promise.all([
         apiFetch('/api/v1/admin/supply/providers'),
         apiFetch('/api/v1/admin/supply/rights'),
         apiFetch('/api/v1/admin/supply/sports/fixtures'),
+        apiFetch('/api/v1/admin/supply/sports/sync-runs'),
       ]);
-      if (!providersRes.ok || !rightsRes.ok || !fixturesRes.ok) throw new Error('SUPPLY_DATA_LOAD_FAILED');
-      const [providersData, rightsData, fixturesData] = await Promise.all([providersRes.json(), rightsRes.json(), fixturesRes.json()]);
+      if (!providersRes.ok || !rightsRes.ok || !fixturesRes.ok || !runsRes.ok) throw new Error('SUPPLY_DATA_LOAD_FAILED');
+      const [providersData, rightsData, fixturesData, runsData] = await Promise.all([providersRes.json(), rightsRes.json(), fixturesRes.json(), runsRes.json()]);
       setSupplyProviders(providersData.providers || []);
       setSupplyRights(rightsData.rights || []);
       setSupplyFixtures(fixturesData.fixtures || []);
+      setSupplySyncRuns(runsData.runs || []);
       if (!newRight.providerId && providersData.providers?.[0]?.id) setNewRight((current) => ({ ...current, providerId: providersData.providers[0].id }));
     } catch (error) {
       setStatusMessage(error instanceof Error ? error.message : 'SUPPLY_DATA_LOAD_FAILED');
@@ -359,6 +367,20 @@ export function AdminConsole({ onExitAdmin }: { onExitAdmin: () => void }) {
   useEffect(() => {
     if (tab === 'supply') void loadSupplyData();
   }, [tab, loadSupplyData]);
+
+  const handleValidateProvider = async (providerId: string) => {
+    try {
+      const response = await apiFetch(`/api/v1/admin/supply/providers/${providerId}/validate`, { method: 'POST' });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || 'PROVIDER_CONFIGURATION_CHECK_FAILED');
+      setStatusMessage(data.credentialConfigured
+        ? (lang === 'ar' ? 'مفتاح المزود موجود في الخادم. لم يتم اختبار الاتصال الخارجي بعد.' : 'Provider key exists on the server. External connectivity has not been tested yet.')
+        : (lang === 'ar' ? `أضف المتغير ${data.requiredEnvVar || ''} إلى أسرار الخادم.` : `Add ${data.requiredEnvVar || 'the credential variable'} to server secrets.`));
+      await loadSupplyData();
+    } catch (error) {
+      setStatusMessage(error instanceof Error ? error.message : 'PROVIDER_CONFIGURATION_CHECK_FAILED');
+    }
+  };
 
   const handleCreateProvider = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -399,8 +421,8 @@ export function AdminConsole({ onExitAdmin }: { onExitAdmin: () => void }) {
       const data = await response.json();
       if (!response.ok) throw new Error(data.error || 'SPORTS_SYNC_FAILED');
       setStatusMessage(lang === 'ar'
-        ? `اكتملت المزامنة: ${data.recordsCreated} جديد، ${data.recordsUpdated} محدّث، ${data.recordsSkipped} متجاوز.`
-        : `Sync complete: ${data.recordsCreated} created, ${data.recordsUpdated} updated, ${data.recordsSkipped} skipped.`);
+        ? `انتهت المزامنة: ${data.recordsCreated} جديد، ${data.recordsUpdated} محدّث، ${data.recordsSkipped} متجاوز.${data.liveScoresWarning ? ` تعذّر تحديث النتائج المباشرة: ${data.liveScoresWarning}` : ''}`
+        : `Sync finished: ${data.recordsCreated} created, ${data.recordsUpdated} updated, ${data.recordsSkipped} skipped.${data.liveScoresWarning ? ` Live-score update warning: ${data.liveScoresWarning}` : ''}`);
       await loadSupplyData();
     } catch (error) {
       setStatusMessage(error instanceof Error ? error.message : 'SPORTS_SYNC_FAILED');
@@ -1064,7 +1086,7 @@ export function AdminConsole({ onExitAdmin }: { onExitAdmin: () => void }) {
                 <input value={newProvider.credentialEnvVar} onChange={(e) => setNewProvider({ ...newProvider, credentialEnvVar: e.target.value.toUpperCase() })} placeholder="API_KEY_ENV_VAR (optional)" className="bg-[#07080A] border border-white/10 rounded-lg px-3 py-2 text-sm" />
                 <button type="submit" className="md:col-span-2 justify-self-start px-4 py-2 bg-[#E5A93B] text-[#07080A] rounded-lg text-sm font-bold">{lang === 'ar' ? 'تسجيل المزود' : 'Register provider'}</button>
               </form>
-              <div className="grid sm:grid-cols-2 gap-3">{supplyProviders.map((provider) => <div key={provider.id} className="rounded-lg border border-white/10 p-3 text-sm"><div className="font-semibold">{provider.display_name}</div><div className="text-xs text-[#9AA2B1]">{provider.slug} · {provider.provider_type}</div><div className="mt-2 text-xs">{provider.status} · {provider.credential_configured ? 'Credential configured' : 'Credential missing'}</div><div className="mt-1 text-[11px] text-[#9AA2B1]">{lang === 'ar' ? 'آخر مزامنة' : 'Last sync'}: {provider.last_synced_at ? new Date(provider.last_synced_at).toLocaleString() : '—'} · {provider.last_sync_status}{provider.last_sync_error_code ? ` · ${provider.last_sync_error_code}` : ''}</div></div>)}</div>
+              <div className="grid sm:grid-cols-2 gap-3">{supplyProviders.map((provider) => <div key={provider.id} className="rounded-lg border border-white/10 p-3 text-sm"><div className="font-semibold">{provider.display_name}</div><div className="text-xs text-[#9AA2B1]">{provider.slug} · {provider.provider_type}</div><div className="mt-2 text-xs">{provider.status} · {provider.credential_configured ? 'Credential configured' : 'Credential missing'}</div><div className="mt-1 text-[11px] text-[#9AA2B1]">{lang === 'ar' ? 'آخر مزامنة' : 'Last sync'}: {provider.last_synced_at ? new Date(provider.last_synced_at).toLocaleString() : '—'} · {provider.last_sync_status}{provider.last_sync_error_code ? ` · ${provider.last_sync_error_code}` : ''}</div><button type="button" onClick={() => void handleValidateProvider(provider.id)} className="mt-3 px-3 py-1.5 rounded-md border border-white/10 text-xs hover:border-[#E5A93B]">{lang === 'ar' ? 'فحص إعداد المفتاح' : 'Check key configuration'}</button></div>)}</div>
             </section>
             <section className="bg-[#101216] border border-white/[0.08] rounded-xl p-5 space-y-4">
               <div><h2 className="font-semibold">{lang === 'ar' ? 'تسجيل حقوق العرض' : 'Register distribution rights'}</h2><p className="text-xs text-[#9AA2B1] mt-1">{lang === 'ar' ? 'تبدأ الحقوق معلّقة ولا تصبح فعالة إلا بعد إضافة مرجع العقد ورابط الدليل.' : 'Rights start pending and require a contract reference and evidence URL before activation.'}</p></div>
@@ -1087,6 +1109,7 @@ export function AdminConsole({ onExitAdmin }: { onExitAdmin: () => void }) {
                 <button type="submit" disabled={sportsSyncing} className="px-4 py-2 bg-[#E5A93B] text-[#07080A] rounded-lg text-sm font-bold disabled:opacity-50">{sportsSyncing ? (lang === 'ar' ? 'جارٍ الاستيراد…' : 'Syncing…') : (lang === 'ar' ? 'استيراد المباريات' : 'Import fixtures')}</button>
               </form>
             </section>
+            <section className="bg-[#101216] border border-white/[0.08] rounded-xl p-5 space-y-3"><h2 className="font-semibold">{lang === 'ar' ? 'سجل مزامنة البيانات الرياضية' : 'Sports data synchronization history'}</h2>{supplySyncRuns.length === 0 ? <p className="text-sm text-[#9AA2B1]">{lang === 'ar' ? 'لم تبدأ أي مزامنة بعد.' : 'No synchronization runs yet.'}</p> : supplySyncRuns.map((run) => <div key={run.id} className="flex flex-wrap justify-between gap-2 border-t border-white/10 pt-3 text-xs"><div><div className="font-semibold">{run.provider_name} · {run.status}</div><div className="text-[#9AA2B1]">{new Date(run.started_at).toLocaleString()} · {run.records_seen} {lang === 'ar' ? 'سجل' : 'records'}</div></div><div className="text-[#9AA2B1] text-right">+{run.records_created} / ↻{run.records_updated} / {run.records_skipped} · {run.error_code || '—'}</div></div>)}</section>
             <section className="bg-[#101216] border border-white/[0.08] rounded-xl p-5 space-y-3"><h2 className="font-semibold">{lang === 'ar' ? 'المباريات والنتائج' : 'Sports fixtures & results'}</h2><p className="text-xs text-[#9AA2B1]">{lang === 'ar' ? 'بيانات المباريات منفصلة عن حقوق بث الفيديو.' : 'Fixture data is separate from live video broadcast rights.'}</p>{supplyFixtures.length === 0 ? <p className="text-sm text-[#9AA2B1]">{lang === 'ar' ? 'لا توجد مباريات مستوردة بعد. يلزم ربط مزود بيانات رياضية.' : 'No fixtures imported yet. A sports-data provider must be connected.'}</p> : supplyFixtures.map((fixture) => <div key={fixture.id} className="flex flex-wrap justify-between gap-2 border-t border-white/10 pt-3 text-sm"><span>{fixture.home_team} – {fixture.away_team}</span><span className="font-mono-tabular">{fixture.home_score ?? '—'} : {fixture.away_score ?? '—'} · {fixture.status}</span></div>)}</section>
           </div>
         )}
