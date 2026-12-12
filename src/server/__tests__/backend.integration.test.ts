@@ -1191,6 +1191,8 @@ test('Content supply admin APIs keep provider secrets server-side and require ev
   const previousOwner = process.env.STREAMX_SUPER_ADMIN_EMAIL;
   const previousProviderKey = process.env.STREAMX_TEST_PROVIDER_KEY;
   const previousSportmonksToken = process.env.SPORTMONKS_TOKEN;
+  const playbackEnvKeys = ['APP_URL','CORS_ORIGINS','STREAMX_ENABLE_PREVIEW_UNPROXIED_PLAYBACK','STREAMX_DEFAULT_TERRITORY_CODE','STREAMX_TRUST_CF_IP_COUNTRY','STREAMX_ENFORCE_CONTENT_RIGHTS'] as const;
+  const previousPlaybackEnv = new Map(playbackEnvKeys.map((key) => [key, process.env[key]]));
   const previousFetch = globalThis.fetch;
   process.env.STREAMX_SUPER_ADMIN_EMAIL = 'supply-owner@streamx.test';
   delete process.env.STREAMX_TEST_PROVIDER_KEY;
@@ -1362,6 +1364,83 @@ test('Content supply admin APIs keep provider secrets server-side and require ev
     assert.equal(approved.status, 200);
     assert.equal(approved.json.status, 'active');
 
+    const videoRightsProvider = await api('POST', '/api/v1/admin/supply/providers', {
+      token: owner.token,
+      body: { slug: 'test-video-rights-provider', displayName: 'Test Video Rights Holder', providerType: 'streaming' },
+    });
+    assert.equal(videoRightsProvider.status, 201);
+    const videoProviderId = String((videoRightsProvider.json.provider as Record<string, unknown>).id);
+
+    process.env.STREAMX_ENFORCE_CONTENT_RIGHTS = 'true';
+    delete process.env.STREAMX_DEFAULT_TERRITORY_CODE;
+    delete process.env.STREAMX_TRUST_CF_IP_COUNTRY;
+
+    const rightsCheckDevice = 'dev-supply-owner@streamx.test';
+    const missingTerritory = await api('POST', '/api/v1/playback/authorize', {
+      token: owner.token,
+      body: { targetType: 'channel', targetId: 'ch_streamx_news_intl', deviceId: rightsCheckDevice },
+    });
+    assert.equal(missingTerritory.status, 503);
+    assert.equal(missingTerritory.json.error, 'PLAYBACK_TERRITORY_NOT_CONFIGURED');
+
+    process.env.STREAMX_DEFAULT_TERRITORY_CODE = 'TR';
+    const missingRights = await api('POST', '/api/v1/playback/authorize', {
+      token: owner.token,
+      body: { targetType: 'channel', targetId: 'ch_streamx_news_intl', deviceId: rightsCheckDevice },
+    });
+    assert.equal(missingRights.status, 403);
+    assert.equal(missingRights.json.error, 'CONTENT_RIGHTS_NOT_ACTIVE_FOR_TERRITORY_OR_PLATFORM');
+
+    const channelRights = await api('POST', '/api/v1/admin/supply/rights', {
+      token: owner.token,
+      body: {
+        providerId: videoProviderId, targetType: 'channel', targetId: 'ch_streamx_news_intl', territoryCode: 'TR',
+        allowedPlatforms: ['android'], allowsLiveStreaming: true,
+      },
+    });
+    assert.equal(channelRights.status, 201);
+    const channelRightsId = String(channelRights.json.rightsId);
+    const channelRightsApproval = await api('POST', `/api/v1/admin/supply/rights/${channelRightsId}/approve`, {
+      token: owner.token,
+      body: { contractReference: 'broadcast-contract-TR-2026', evidenceUrl: 'https://rights.example.test/contracts/broadcast-1' },
+    });
+    assert.equal(channelRightsApproval.status, 200);
+
+    const wrongPlatform = await api('POST', '/api/v1/playback/authorize', {
+      token: owner.token,
+      body: { targetType: 'channel', targetId: 'ch_streamx_news_intl', deviceId: rightsCheckDevice },
+    });
+    assert.equal(wrongPlatform.status, 403);
+
+    await dbQuery("UPDATE content_rights SET allowed_platforms=$1,valid_until=NOW()-INTERVAL '1 second' WHERE id=$2", [['web'],channelRightsId]);
+    const expiredRights = await api('POST', '/api/v1/playback/authorize', {
+      token: owner.token,
+      body: { targetType: 'channel', targetId: 'ch_streamx_news_intl', deviceId: rightsCheckDevice },
+    });
+    assert.equal(expiredRights.status, 403);
+
+    await dbQuery("UPDATE content_rights SET valid_until=NOW()+INTERVAL '30 days' WHERE id=$1", [channelRightsId]);
+    const allowedPlayback = await api('POST', '/api/v1/playback/authorize', {
+      token: owner.token,
+      body: { targetType: 'channel', targetId: 'ch_streamx_news_intl', deviceId: rightsCheckDevice },
+    });
+    assert.equal(allowedPlayback.status, 200);
+    assert.equal(allowedPlayback.json.authorized, true);
+
+    process.env.STREAMX_TRUST_CF_IP_COUNTRY = 'true';
+    const missingTrustedCountry = await api('POST', '/api/v1/playback/authorize', {
+      token: owner.token,
+      body: { targetType: 'channel', targetId: 'ch_streamx_news_intl', deviceId: rightsCheckDevice },
+    });
+    assert.equal(missingTrustedCountry.status, 503);
+    assert.equal(missingTrustedCountry.json.error, 'PLAYBACK_TERRITORY_NOT_CONFIGURED');
+    const wrongTerritory = await api('POST', '/api/v1/playback/authorize', {
+      token: owner.token,
+      headers: { 'CF-IPCountry': 'US' },
+      body: { targetType: 'channel', targetId: 'ch_streamx_news_intl', deviceId: rightsCheckDevice },
+    });
+    assert.equal(wrongTerritory.status, 403);
+
     const registry = await api('GET', '/api/v1/admin/supply/providers', { token: owner.token });
     assert.equal(registry.status, 200);
     assert.equal(JSON.stringify(registry.json).includes('STREAMX_TEST_PROVIDER_KEY'), false);
@@ -1383,6 +1462,11 @@ test('Content supply admin APIs keep provider secrets server-side and require ev
     else process.env.STREAMX_TEST_PROVIDER_KEY = previousProviderKey;
     if (previousSportmonksToken === undefined) delete process.env.SPORTMONKS_TOKEN;
     else process.env.SPORTMONKS_TOKEN = previousSportmonksToken;
+    for (const key of playbackEnvKeys) {
+      const value = previousPlaybackEnv.get(key);
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
     globalThis.fetch = previousFetch;
   }
 });
