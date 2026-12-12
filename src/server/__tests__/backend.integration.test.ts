@@ -1208,9 +1208,10 @@ test('Content supply admin APIs keep provider secrets server-side and require ev
     assert.equal(missingSecret.status, 409);
     assert.equal(missingSecret.json.error, 'PROVIDER_CREDENTIAL_NOT_CONFIGURED');
 
+    process.env.STREAMX_TEST_PROVIDER_KEY = 'test-secret-value';
     const created = await api('POST', '/api/v1/admin/supply/providers', {
       token: owner.token,
-      body: { slug: 'sportsmonks-test', displayName: 'Sports Data Test', providerType: 'sports_data', territoryCodes: ['TR'] },
+      body: { slug: 'sportsmonks-test', displayName: 'Sports Data Test', providerType: 'sports_data', credentialEnvVar: 'STREAMX_TEST_PROVIDER_KEY', territoryCodes: ['TR'] },
     });
     assert.equal(created.status, 201);
     const providerId = String((created.json.provider as Record<string, unknown>).id);
@@ -1240,6 +1241,8 @@ test('Content supply admin APIs keep provider secrets server-side and require ev
     const registry = await api('GET', '/api/v1/admin/supply/providers', { token: owner.token });
     assert.equal(registry.status, 200);
     assert.equal(JSON.stringify(registry.json).includes('STREAMX_TEST_PROVIDER_KEY'), false);
+    assert.equal(JSON.stringify(registry.json).includes('test-secret-value'), false);
+    assert.equal((registry.json.providers as Array<Record<string, unknown>>)[0].credential_configured, true);
     const rightsList = await api('GET', '/api/v1/admin/supply/rights', { token: owner.token });
     assert.equal(rightsList.status, 200);
     assert.equal((rightsList.json.rights as Array<Record<string, unknown>>)[0].rights_status, 'active');
