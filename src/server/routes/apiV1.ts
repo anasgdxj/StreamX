@@ -63,6 +63,22 @@ function buildChannelEpgSchedule(rows: EpgRow[], nowMs = Date.now()): EpgProgram
   });
 }
 
+const PREVIEW_UI_ORIGIN = 'https://streamx-ui-preview.onrender.com';
+
+function isPreviewUnproxiedPlaybackEnabled(): boolean {
+  if (process.env.STREAMX_ENABLE_PREVIEW_UNPROXIED_PLAYBACK !== 'true') return false;
+  try {
+    const appOrigin = new URL(process.env.APP_URL ?? '').origin;
+    const corsOrigins = (process.env.CORS_ORIGINS ?? '')
+      .split(',')
+      .map((origin) => origin.trim())
+      .filter(Boolean);
+    return appOrigin === PREVIEW_UI_ORIGIN && corsOrigins.includes(PREVIEW_UI_ORIGIN);
+  } catch {
+    return false;
+  }
+}
+
 export function createApiV1Router(): Router {
   const router = Router();
 
@@ -725,7 +741,7 @@ export function createApiV1Router(): Router {
     // A signed playback token alone does not protect HLS/DASH manifests or
     // segments at the upstream host. Fail closed in production until a
     // server-side/edge playback gateway is implemented and configured.
-    if (process.env.NODE_ENV === 'production') {
+    if (process.env.NODE_ENV === 'production' && !isPreviewUnproxiedPlaybackEnabled()) {
       res.status(503).json({ error: 'SECURE_PLAYBACK_DELIVERY_NOT_CONFIGURED' });
       return;
     }
