@@ -2,7 +2,7 @@ import { Bookmark, Globe, Search, User } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import type { LanguageCode } from '../types/streamx';
 
-export type AppSection = 'home' | 'live' | 'movies' | 'series' | 'plans' | 'favorites' | 'account';
+export type AppSection = 'home' | 'live' | 'sports' | 'movies' | 'series' | 'plans' | 'favorites' | 'account';
 
 interface NavbarProps {
   activeSection: AppSection;
@@ -17,6 +17,7 @@ export function Navbar({ activeSection, onNavigate, searchQuery, onSearchChange 
   const navItems: { id: AppSection; label: string }[] = [
     { id: 'home', label: t.nav.home },
     { id: 'live', label: t.nav.liveTv },
+    { id: 'sports', label: t.nav.sports },
     { id: 'movies', label: t.nav.movies },
     { id: 'series', label: t.nav.series },
     { id: 'plans', label: t.nav.plans },

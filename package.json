@@ -11,7 +11,8 @@
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
     "migrate": "tsx src/db/migrate.ts",
-    "test": "tsx --test src/utils/streamxLogic.test.ts src/server/__tests__/backend.integration.test.ts"
+    "test": "tsx --test src/utils/streamxLogic.test.ts src/server/__tests__/backend.integration.test.ts",
+    "sports:sync": "tsx src/server/scripts/syncSportmonks.ts"
   },
   "dependencies": {
     "@electric-sql/pglite": "^0.6.3",
@@ -41,7 +42,7 @@
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
     "autoprefixer": "^10.4.21",
-    "esbuild": "^0.25.0",
+    "esbuild": "^0.27.0",
     "tailwindcss": "^4.3.3",
     "tsx": "^4.21.0",
     "typescript": "^7.0.2",
