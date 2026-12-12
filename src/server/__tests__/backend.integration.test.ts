@@ -1281,6 +1281,10 @@ test('Content supply admin APIs keep provider secrets server-side and require ev
     assert.equal(importedFixture.rows[0].away_score, 2);
     const publicFixtures = await api('GET', '/api/v1/sports/fixtures?from=2026-12-11&to=2026-12-13');
     assert.equal(publicFixtures.status, 200);
+    const invalidPublicDate = await api('GET', '/api/v1/sports/fixtures?from=2026-99-99&to=2026-12-12');
+    assert.equal(invalidPublicDate.status, 400);
+    const oversizedPublicRange = await api('GET', '/api/v1/sports/fixtures?from=2026-01-01&to=2026-12-12');
+    assert.equal(oversizedPublicRange.status, 400);
     assert.equal(publicFixtures.json.videoStreamsIncluded, false);
     assert.equal((publicFixtures.json.fixtures as Array<Record<string, unknown>>).length, 1);
     assert.equal(JSON.stringify(publicFixtures.json).includes('streamUrl'), false);
