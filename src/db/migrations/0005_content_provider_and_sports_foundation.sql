@@ -161,3 +161,13 @@ CREATE TABLE IF NOT EXISTS sports_broadcast_links (
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   UNIQUE (fixture_id, channel_id)
 );
+
+
+-- Register the first sports-data integration as planned. No credential or paid plan is provisioned.
+INSERT INTO content_providers
+  (id, slug, display_name, provider_type, status, credential_env_var, documentation_url, territory_codes, capabilities)
+VALUES
+  ('provider_sportmonks', 'sportmonks', 'Sportmonks Football', 'sports_data', 'planned',
+   'SPORTMONKS_TOKEN', 'https://docs.sportmonks.com/v3/', ARRAY[]::text[],
+   '{"fixtures":true,"live_scores":true,"events":true,"competitions":true}'::jsonb)
+ON CONFLICT (slug) DO NOTHING;
