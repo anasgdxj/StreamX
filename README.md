@@ -9,9 +9,9 @@ StreamX is a full-stack commercial streaming and subscription platform supportin
   - **External PostgreSQL**: Automatically connects via `pg.Pool` when `DATABASE_URL` or `PGHOST` / `PGUSER` / `PGDATABASE` environment variables are provided.
   - **Local PostgreSQL Engine**: Automatically falls back to the embedded PostgreSQL WASM engine (`@electric-sql/pglite` stored in `.streamx-pgdata/`, or in-memory during automated tests) when no external PostgreSQL server is configured, executing the exact same SQL DDL, constraints, transactions, and queries.
 - **Backend (`server.ts`, `src/server/`)**: Modular Express API (`/api/v1/*`) designed for **Web**, **Android**, and **Android TV** clients:
-  - **Auth & Sessions (`/api/v1/auth/*`)**: Email registration, email verification tokens, `scrypt` password hashing, 5-attempt / 15-minute brute-force lockout (`423`), password reset with full session revocation, session listing/revocation, and optional Firebase ID token exchange.
+  - **Auth & Sessions (`/api/v1/auth/*`)**: Email registration with Resend delivery, one-time email verification and password-reset codes, `scrypt` password hashing, 5-attempt / 15-minute brute-force lockout (`423`), verified-email login enforcement, password reset with full session revocation, verification-code resend, session listing/revocation, and optional Firebase ID token exchange.
   - **Account & Engagement (`/api/v1/account/*`)**: Profile language/currency settings, linked devices with slot enforcement, favorites, watch history progress, and notifications.
-  - **Catalog & Protected Playback (`/api/v1/catalog`, `/api/v1/playback/authorize`)**: Public endpoints strip all stream URLs; playback authorization verifies user authentication, active subscription status + `expires_at`, and `user_devices` limit before signing a short-lived playback token and returning the licensed HLS/DASH URL.
+  - **Catalog & Playback (`/api/v1/catalog`, `/api/v1/playback/authorize`)**: Public catalog endpoints strip stream URLs. Development/test playback currently returns upstream URLs for integration testing. **Production playback intentionally fails closed with `503 SECURE_PLAYBACK_DELIVERY_NOT_CONFIGURED`** because a signed API token does not protect HLS/DASH manifests and segments hosted by a third party. Production playback must remain disabled until a server-side/edge gateway validates each manifest/segment request or a licensed provider supplies equivalent signed delivery.
   - **Subscriptions & Payments (`/api/v1/subscriptions/*`, `/api/v1/payments/*`)**: Monthly, Quarterly (3-month), and Annual plans; atomic activation-code redemption; `Idempotency-Key` checkout creation; HMAC-verified Stripe webhook (`/api/v1/payments/webhook/stripe`) with `webhook_events.event_id` idempotency.
   - **Admin Console & RBAC (`/api/v1/admin/*`)**: Backend-enforced 5-tier RBAC (`super_admin`, `admin`, `content_manager`, `support`, `user`) with immutable `admin_audit_logs`.
 
@@ -19,8 +19,12 @@ StreamX is a full-stack commercial streaming and subscription platform supportin
 
 - **Sliding-window rate limiting** on auth, billing, and API routes.
 - **Strict input validation** using `zod` schemas and `$1, $2` parameterized SQL queries across all endpoints.
-- **CORS origin allowlist** (`CORS_ORIGINS`) and hardened HTTP security headers (`X-Content-Type-Options`, `Referrer-Policy`, `Strict-Transport-Security` in prod, `Permissions-Policy`).
-- **Protected stream sources**: `media_sources` rows never leave public endpoints; frontend cannot mutate subscription or payment state directly.
+- **Media source URL admission control** rejects non-HTTPS URLs, credentials, explicit ports, fragments, IP literals, localhost/private-style hostnames; production additionally requires exact host matches in `STREAMX_MEDIA_HOSTS`. This is an ingestion safeguard, not a substitute for DNS-pinned fetching or a manifest/segment proxy.
+- **CORS origin allowlist**: production trusts only explicit `APP_URL` and `CORS_ORIGINS` values; request `Host` and forwarded-host headers cannot expand the allowlist. Development may use the request host and localhost.
+- **Media source confidentiality**: `media_sources` rows never leave public catalog endpoints. Production playback is disabled until secure delivery is implemented; do not enable direct upstream URLs as a workaround. Frontend cannot mutate subscription or payment state directly.
+- **Production startup guard**: Production requires an external PostgreSQL connection, `STREAMX_SUPER_ADMIN_EMAIL`, `RESEND_API_KEY`, `STREAMX_EMAIL_FROM` (a sender address verified by Resend), and independent session/playback signing secrets of at least 32 characters. The configured owner email must be verified by Firebase before receiving the initial super-admin role.
+- **Firebase identity linking**: Firebase ID-token exchange requires a verified email, rejects UID/email conflicts and ambiguous account matches, and locks the selected PostgreSQL account row while linking.
+- **Transactional auth email**: Resend sends Arabic, English, or Turkish verification and password-reset codes. Verification codes expire after 24 hours; reset codes expire after 20 minutes. The API stores only SHA-256 token hashes, invalidates previous outstanding codes when a replacement is issued, and locks token rows while consuming them to prevent concurrent replay. Production never returns raw tokens in API responses.
 
 ## Local Setup, Migrations & Tests
 
@@ -29,8 +33,13 @@ StreamX is a full-stack commercial streaming and subscription platform supportin
    npm install
    ```
 2. Configure environment variables (see `.env.example`):
-   - `DATABASE_URL` or `PGHOST`/`PGPORT`/`PGUSER`/`PGPASSWORD`/`PGDATABASE` (optional — omit to use local embedded PostgreSQL `.streamx-pgdata/`)
-   - `SESSION_SIGNING_SECRET` & `PLAYBACK_SIGNING_SECRET` (recommended for production)
+   - `DATABASE_URL` or `PGHOST`/`PGPORT`/`PGUSER`/`PGPASSWORD`/`PGDATABASE` (required in production; local embedded PostgreSQL is development/test only)
+   - `PGSSL=true` (required in production; database traffic remains encrypted). Keep `PGSSL_REJECT_UNAUTHORIZED=true` for externally trusted certificates. For Render internal PostgreSQL URLs that use self-signed private-network TLS certificates, set `PGSSL_REJECT_UNAUTHORIZED=false`; TLS remains enabled, but the certificate identity is not verified.
+  - `FIREBASE_PROJECT_ID` (Firebase project used by the Admin SDK; set this to the same project used by the browser Firebase config).
+   - `SESSION_SIGNING_SECRET` & `PLAYBACK_SIGNING_SECRET` (required in production; each at least 32 characters)
+   - `STREAMX_SUPER_ADMIN_EMAIL` (required in production; verified Firebase email for initial super-admin)
+   - `RESEND_API_KEY` and `STREAMX_EMAIL_FROM` (required in production; use a verified sender domain/address in Resend)
+   - `STREAMX_MEDIA_HOSTS` (required before production catalog media URLs are accepted; exact comma-separated HTTPS hostnames)
    - `STRIPE_SECRET_KEY` & `STRIPE_WEBHOOK_SECRET` (required for live Stripe Checkout & webhooks)
    - `APP_URL` & `CORS_ORIGINS`
 3. Run PostgreSQL migrations & initial RBAC/catalog seeding:

@@ -101,6 +101,8 @@ export interface TranslationDict {
     gateTitle: string;
     gateSignedOut: string;
     gateNeedPlan: string;
+    playbackUnavailableTitle: string;
+    playbackUnavailable: string;
     gateGoPlans: string;
     deviceLimitReached: string;
     play: string;
@@ -304,6 +306,8 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationDict> = {
       gateTitle: 'محتوى محمي للمشتركين',
       gateSignedOut: 'سجّل الدخول بحسابك للتحقق من اشتراكك وتشغيل البث المرخص عبر أجهزتك.',
       gateNeedPlan: 'هذا المحتوى متاح للمشتركين الفعّالين. اختر باقة شهرية أو سنوية أو فعّل كود اشتراك للوصول الفوري.',
+      playbackUnavailableTitle: 'التشغيل غير متاح حالياً',
+      playbackUnavailable: 'تم إيقاف تشغيل المحتوى مؤقتاً لحماية روابط البث. سيصبح متاحاً بعد اكتمال تجهيز خدمة البث الآمن.',
       gateGoPlans: 'عرض الباقات وتفعيل الكود',
       deviceLimitReached: 'تم الوصول للحد الأقصى للأجهزة المرتبطة بباقتك. أزل جهازاً من إدارة الحساب للمتابعة.',
       play: 'تشغيل',
@@ -380,7 +384,7 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationDict> = {
       orDivider: 'أو',
       registerSuccessVerify: 'تم إنشاء الحساب. أدخل رمز التحقق لتأكيد بريدك الإلكتروني.',
       verifySuccess: 'تم تأكيد البريد الإلكتروني بنجاح. يمكنك تسجيل الدخول الآن.',
-      forgotSent: 'إذا كان البريد مسجلاً، تم إنشاء رمز استعادة صالح لمدة 20 دقيقة.',
+      forgotSent: 'إذا كان البريد مسجلاً، فتحقق من صندوق الوارد للحصول على رمز استعادة صالح لمدة 20 دقيقة.',
       resetSuccess: 'تم تحديث كلمة المرور وإنهاء الجلسات السابقة.',
       accountLockedError: 'تم قفل الحساب مؤقتاً لكثرة المحاولات الخاطئة. حاول لاحقاً أو استعد كلمة المرور.',
       invalidCredsError: 'البريد الإلكتروني أو كلمة المرور غير صحيحة.',
@@ -505,6 +509,8 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationDict> = {
       gateTitle: 'Subscriber Playback Gate',
       gateSignedOut: 'Sign in with your StreamX account to verify your plan and authorize this stream.',
       gateNeedPlan: 'This title requires an active subscription. Choose a monthly or annual plan or redeem an activation code.',
+      playbackUnavailableTitle: 'Playback is temporarily unavailable',
+      playbackUnavailable: 'Playback is temporarily disabled while secure streaming delivery is being configured. The content will be available once the protected streaming service is ready.',
       gateGoPlans: 'View Plans & Redeem Code',
       deviceLimitReached: 'Your account reached its linked device limit. Remove an older device in Account settings to continue.',
       play: 'Play',
@@ -581,7 +587,7 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationDict> = {
       orDivider: 'or',
       registerSuccessVerify: 'Account created. Enter the verification token to confirm your email.',
       verifySuccess: 'Email verified successfully. You can sign in now.',
-      forgotSent: 'If the email exists, a password reset token valid for 20 minutes was issued.',
+      forgotSent: 'If the email is registered, check your inbox for a password reset code valid for 20 minutes.',
       resetSuccess: 'Password updated and previous sessions revoked.',
       accountLockedError: 'Account temporarily locked after too many failed attempts. Try later or reset password.',
       invalidCredsError: 'Invalid email or password.',
@@ -706,6 +712,8 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationDict> = {
       gateTitle: 'Abone Doğrulama Kapısı',
       gateSignedOut: 'Lisanslı yayını yetkilendirmek ve cihazlarınızı yönetmek için hesabınıza giriş yapın.',
       gateNeedPlan: 'Bu içerik aktif abonelik gerektirir. Aylık/yıllık bir plan seçin veya aktivasyon kodu girin.',
+      playbackUnavailableTitle: 'Oynatma şu anda kullanılamıyor',
+      playbackUnavailable: 'Güvenli yayın teslimatı yapılandırılırken oynatma geçici olarak devre dışı bırakıldı. Korumalı yayın hizmeti hazır olduğunda içerik kullanılabilir olacak.',
       gateGoPlans: 'Planları Gör ve Kod Kullan',
       deviceLimitReached: 'Hesabınız izin verilen maksimum cihaz sınırına ulaştı. Devam etmek için hesap ayarlarından bir cihazı kaldırın.',
       play: 'Oynat',
@@ -782,7 +790,7 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationDict> = {
       orDivider: 'veya',
       registerSuccessVerify: 'Hesap oluşturuldu. E-postanızı onaylamak için doğrulama kodunu girin.',
       verifySuccess: 'E-posta başarıyla doğrulandı. Şimdi giriş yapabilirsiniz.',
-      forgotSent: 'Hesap mevcutsa 20 dakika geçerli sıfırlama kodu oluşturuldu.',
+      forgotSent: 'E-posta kayıtlıysa, 20 dakika geçerli şifre sıfırlama kodu için gelen kutunuzu kontrol edin.',
       resetSuccess: 'Şifre güncellendi ve önceki oturumlar sonlandırıldı.',
       accountLockedError: 'Çok fazla hatalı deneme nedeniyle hesap geçici olarak kilitlendi.',
       invalidCredsError: 'E-posta veya şifre hatalı.',

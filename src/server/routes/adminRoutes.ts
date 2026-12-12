@@ -5,6 +5,7 @@ import { dbQuery, withDbTransaction, type DbExecutor } from '../../db/database.t
 import { hashActivationCode } from '../../utils/streamxLogic.ts';
 import { requireAuth, requirePermission, type RbacRoleSlug } from '../middleware/authRbac.ts';
 import { activateOrExtendSubscriptionTx } from './subscriptionRoutes.ts';
+import { isAllowedMediaSourceUrl } from '../security/mediaSourceUrl.ts';
 
 async function insertAuditLog(
   txOrDb: DbExecutor | { query: typeof dbQuery },
@@ -268,7 +269,49 @@ export function createAdminRouter(): Router {
           : Promise.resolve({ rows: [], rowCount: 0 }),
       ]);
 
+      const [accountCount, subscriberCount, channelCount, titleCount, sourceCount, voucherCount, paymentCount, auditCount] =
+        await Promise.all([
+          perms.has('users:read')
+            ? dbQuery<{ count: string | number }>('SELECT COUNT(*)::int AS count FROM users')
+            : Promise.resolve({ rows: [{ count: null as unknown as number }], rowCount: 1 }),
+          perms.has('users:read')
+            ? dbQuery<{ count: string | number }>(
+                "SELECT COUNT(DISTINCT u.id)::int AS count FROM users u JOIN roles r ON r.id = u.role_id JOIN subscriptions s ON s.user_id = u.id WHERE r.slug = 'user' AND u.status = 'active' AND s.status = 'active' AND s.starts_at <= NOW() AND s.expires_at > NOW()",
+              )
+            : Promise.resolve({ rows: [{ count: null as unknown as number }], rowCount: 1 }),
+          dbQuery<{ count: string | number }>('SELECT COUNT(*)::int AS count FROM channels WHERE is_active = TRUE'),
+          dbQuery<{ count: string | number }>(
+            'SELECT ((SELECT COUNT(*) FROM movies WHERE is_active = TRUE) + (SELECT COUNT(*) FROM series WHERE is_active = TRUE))::int AS count',
+          ),
+          perms.has('catalog:write')
+            ? dbQuery<{ count: string | number }>('SELECT COUNT(*)::int AS count FROM media_sources')
+            : Promise.resolve({ rows: [{ count: null as unknown as number }], rowCount: 1 }),
+          perms.has('codes:manage')
+            ? dbQuery<{ count: string | number }>('SELECT COUNT(*)::int AS count FROM activation_codes')
+            : Promise.resolve({ rows: [{ count: null as unknown as number }], rowCount: 1 }),
+          perms.has('payments:read')
+            ? dbQuery<{ count: string | number }>("SELECT COUNT(*)::int AS count FROM payments WHERE status = 'succeeded'")
+            : Promise.resolve({ rows: [{ count: null as unknown as number }], rowCount: 1 }),
+          perms.has('audit:read')
+            ? dbQuery<{ count: string | number }>('SELECT COUNT(*)::int AS count FROM admin_audit_logs')
+            : Promise.resolve({ rows: [{ count: null as unknown as number }], rowCount: 1 }),
+        ]);
+      const metric = (result: { rows: Array<{ count: string | number | null }> }) => {
+        const value = result.rows[0]?.count;
+        return value === null || value === undefined ? null : Number(value);
+      };
+
       res.json({
+        stats: {
+          registeredAccounts: metric(accountCount),
+          activeSubscribers: metric(subscriberCount),
+          liveChannels: metric(channelCount),
+          titles: metric(titleCount),
+          registeredStreamSources: metric(sourceCount),
+          activationVouchers: metric(voucherCount),
+          verifiedPayments: metric(paymentCount),
+          auditEvents: metric(auditCount),
+        },
         role: req.principal!.role,
         permissions: Array.from(perms),
         users: usersRes.rows.map((u) => ({
@@ -355,6 +398,10 @@ export function createAdminRouter(): Router {
       return;
     }
     const d = parsed.data;
+    if (d.streamUrl && !isAllowedMediaSourceUrl(d.streamUrl)) {
+      res.status(400).json({ error: 'UNSAFE_MEDIA_SOURCE_URL' });
+      return;
+    }
     const id = d.id || `ch_${Date.now()}`;
 
     try {
@@ -435,6 +482,10 @@ export function createAdminRouter(): Router {
       return;
     }
     const d = parsed.data;
+    if (d.streamUrl && !isAllowedMediaSourceUrl(d.streamUrl)) {
+      res.status(400).json({ error: 'UNSAFE_MEDIA_SOURCE_URL' });
+      return;
+    }
     const id = d.id || `title_${Date.now()}`;
     const genres = d.genreIds?.length ? d.genreIds : ['drama'];
 
@@ -553,11 +604,15 @@ export function createAdminRouter(): Router {
     const id = String(req.params.id || '').slice(0, 80);
     try {
       await withDbTransaction(async (tx) => {
-        await tx.query('DELETE FROM media_sources WHERE target_type IN ($1, $2) AND target_id = $3', [
-          'movie',
-          'episode',
-          id,
-        ]);
+        await tx.query(
+          `DELETE FROM media_sources
+           WHERE (target_type = 'movie' AND target_id = $1)
+              OR (
+                target_type = 'episode'
+                AND target_id IN (SELECT id FROM episodes WHERE series_id = $1)
+              )`,
+          [id],
+        );
         await tx.query('DELETE FROM movies WHERE id = $1', [id]);
         await tx.query('DELETE FROM series WHERE id = $1', [id]);
         await insertAuditLog(tx, req, 'DELETE_TITLE', 'title', id, 'Deleted movie or series');
@@ -576,6 +631,10 @@ export function createAdminRouter(): Router {
       return;
     }
     const d = parsed.data;
+    if (!isAllowedMediaSourceUrl(d.streamUrl)) {
+      res.status(400).json({ error: 'UNSAFE_MEDIA_SOURCE_URL' });
+      return;
+    }
     const epId = d.id || `ep_${d.seriesId}_s${d.seasonNumber}e${d.episodeNumber}`;
     const seasonId = `season_${d.seriesId}_${d.seasonNumber}`;
 
@@ -818,6 +877,12 @@ export function createAdminRouter(): Router {
     const perms = req.principal!.permissions;
     const d = parsed.data;
 
+    // A subscription grant is one atomic operation: duration and plan must be supplied together.
+    if ((d.grantDays === undefined) !== (d.planId === undefined)) {
+      res.status(400).json({ error: 'SUBSCRIPTION_GRANT_REQUIRES_PLAN_AND_DURATION' });
+      return;
+    }
+
     if (d.role && !perms.has('roles:manage')) {
       res.status(403).json({ error: 'FORBIDDEN_ROLES_MANAGE_REQUIRED' });
       return;
@@ -832,7 +897,31 @@ export function createAdminRouter(): Router {
     }
 
     try {
-      await withDbTransaction(async (tx) => {
+      const outcome = await withDbTransaction(async (tx) => {
+        const targetResult = await tx.query<{
+          id: string;
+          email: string;
+          email_verified: boolean;
+        }>(
+          'SELECT id, email, email_verified FROM users WHERE id = $1 FOR UPDATE',
+          [targetUserId],
+        );
+        const target = targetResult.rows[0];
+        if (!target) return { error: 'USER_NOT_FOUND' as const };
+
+        const ownerEmail = process.env.STREAMX_SUPER_ADMIN_EMAIL?.trim().toLowerCase() || '';
+        const isConfiguredOwner = Boolean(ownerEmail) && target.email.trim().toLowerCase() === ownerEmail;
+
+        if (isConfiguredOwner && d.role && d.role !== 'super_admin') {
+          return { error: 'OWNER_ROLE_IMMUTABLE' as const };
+        }
+        if (isConfiguredOwner && d.status && d.status !== 'active') {
+          return { error: 'OWNER_STATUS_IMMUTABLE' as const };
+        }
+        if (d.role === 'super_admin' && (!isConfiguredOwner || !target.email_verified)) {
+          return { error: 'SUPER_ADMIN_MUST_BE_VERIFIED_OWNER' as const };
+        }
+
         if (d.role) {
           const roleId = ROLE_ID_BY_SLUG[d.role];
           await tx.query('UPDATE users SET role_id = $1, updated_at = NOW() WHERE id = $2', [
@@ -863,8 +952,17 @@ export function createAdminRouter(): Router {
           targetUserId,
           `role=${d.role ?? 'unchanged'} status=${d.status ?? 'unchanged'} grantDays=${d.grantDays ?? 0}`,
         );
+        return { error: null };
       });
 
+      if (outcome.error === 'USER_NOT_FOUND') {
+        res.status(404).json({ error: outcome.error });
+        return;
+      }
+      if (outcome.error) {
+        res.status(409).json({ error: outcome.error });
+        return;
+      }
       res.json({ ok: true });
     } catch (err) {
       console.error('Update user access error:', err);

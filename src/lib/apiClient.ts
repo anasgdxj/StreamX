@@ -11,6 +11,13 @@ export function getMemorySessionToken(): string | null {
   return memorySessionToken;
 }
 
+const API_BASE_URL = (import.meta.env.VITE_STREAMX_API_BASE_URL as string | undefined)?.trim().replace(/\/+$/, '') || '';
+
+export function apiUrl(input: string): string {
+  if (!input.startsWith('/api/')) return input;
+  return API_BASE_URL ? `${API_BASE_URL}${input}` : input;
+}
+
 export async function apiFetch(input: string, init: RequestInit = {}): Promise<Response> {
   const headers = new Headers(init.headers);
 
@@ -28,5 +35,5 @@ export async function apiFetch(input: string, init: RequestInit = {}): Promise<R
     headers.set('Content-Type', 'application/json');
   }
 
-  return fetch(input, { ...init, headers });
+  return fetch(apiUrl(input), { ...init, headers });
 }

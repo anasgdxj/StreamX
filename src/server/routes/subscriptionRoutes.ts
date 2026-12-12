@@ -31,11 +31,26 @@ export async function activateOrExtendSubscriptionTx(
     providerRef: string;
   },
 ): Promise<{ subscriptionId: string; startsAt: string; expiresAt: string; maxDevices: number }> {
+  if (!Number.isSafeInteger(params.durationDays) || params.durationDays < 1 || params.durationDays > 3660) {
+    throw new Error('SUBSCRIPTION_DURATION_INVALID');
+  }
+
+  // Serialize every entitlement grant for this account. Locking the user row
+  // prevents two independent checkouts or voucher redemptions from reading the
+  // same expiry and accidentally granting overlapping time instead of stacking.
+  const userLock = await tx.query<{ id: string }>(
+    'SELECT id FROM users WHERE id = $1 FOR UPDATE',
+    [params.userId],
+  );
+  if (!userLock.rows[0]) throw new Error('SUBSCRIPTION_USER_NOT_FOUND');
+
   const planRes = await tx.query<{ max_devices: number }>(
     'SELECT max_devices FROM subscription_plans WHERE id = $1 LIMIT 1',
     [params.planId],
   );
-  const maxDevices = planRes.rows[0]?.max_devices ?? 2;
+  const plan = planRes.rows[0];
+  if (!plan) throw new Error('SUBSCRIPTION_PLAN_NOT_FOUND');
+  const maxDevices = plan.max_devices;
 
   const existingActive = await tx.query<{ id: string; expires_at: string }>(
     `SELECT id, expires_at
@@ -46,10 +61,14 @@ export async function activateOrExtendSubscriptionTx(
     [params.userId],
   );
 
+  const nowMs = Date.now();
   const baseStartMs = existingActive.rows[0]
-    ? Math.max(Date.now(), Date.parse(existingActive.rows[0].expires_at))
-    : Date.now();
-  const startsAtIso = new Date(Date.now()).toISOString();
+    ? Math.max(nowMs, Date.parse(existingActive.rows[0].expires_at))
+    : nowMs;
+  // A stacked subscription must begin when the previous entitlement expires,
+  // not immediately; otherwise multiple active rows overlap and the customer
+  // receives less usable time than the sum of the purchased durations.
+  const startsAtIso = new Date(baseStartMs).toISOString();
   const expiresAtIso = new Date(baseStartMs + params.durationDays * 24 * 60 * 60 * 1000).toISOString();
   const subscriptionId = `sub_${crypto.randomUUID()}`;
 
@@ -262,28 +281,50 @@ export function createSubscriptionAndPaymentRouters() {
     }
 
     const idempotencyHeader = String(req.headers['idempotency-key'] || '').trim();
-    const idempotencyKey =
+    const clientIdempotencyKey =
       idempotencyHeader && /^[a-zA-Z0-9_-]{8,128}$/.test(idempotencyHeader)
         ? idempotencyHeader
-        : `chk_${req.principal!.userId}_${parsed.data.planId}_${crypto.randomUUID()}`;
+        : `request_${crypto.randomUUID()}`;
+    // Scope the provider/database idempotency key to this account so one user
+    // cannot collide with or retrieve another user's checkout session.
+    const idempotencyKey = `sx_${crypto
+      .createHash('sha256')
+      .update(`${req.principal!.userId}:${clientIdempotencyKey}`)
+      .digest('hex')}`;
 
     try {
       const existingPay = await dbQuery<{
         id: string;
+        user_id: string;
+        plan_id: string;
+        currency: 'USD' | 'TRY' | 'EUR';
         status: string;
         provider_payment_id: string | null;
         metadata_json: { checkoutUrl?: string };
       }>(
-        'SELECT id, status, provider_payment_id, metadata_json FROM payments WHERE idempotency_key = $1 LIMIT 1',
+        'SELECT id, user_id, plan_id, currency, status, provider_payment_id, metadata_json FROM payments WHERE idempotency_key = $1 LIMIT 1',
         [idempotencyKey],
       );
-      if (existingPay.rows[0]?.metadata_json?.checkoutUrl) {
-        res.json({
-          paymentId: existingPay.rows[0].id,
-          sessionId: existingPay.rows[0].provider_payment_id,
-          checkoutUrl: existingPay.rows[0].metadata_json.checkoutUrl,
-          idempotentReplay: true,
-        });
+      const previous = existingPay.rows[0];
+      if (previous) {
+        if (
+          previous.user_id !== req.principal!.userId ||
+          previous.plan_id !== parsed.data.planId ||
+          previous.currency !== parsed.data.currency
+        ) {
+          res.status(409).json({ error: 'IDEMPOTENCY_KEY_ALREADY_USED' });
+          return;
+        }
+        if (previous.metadata_json?.checkoutUrl) {
+          res.json({
+            paymentId: previous.id,
+            sessionId: previous.provider_payment_id,
+            checkoutUrl: previous.metadata_json.checkoutUrl,
+            idempotentReplay: true,
+          });
+          return;
+        }
+        res.status(409).json({ error: 'CHECKOUT_REQUEST_ALREADY_PROCESSING' });
         return;
       }
 
@@ -376,56 +417,77 @@ export function createSubscriptionAndPaymentRouters() {
       }
 
       const activation = await withDbTransaction(async (tx) => {
-        const payRes = await tx.query<{ id: string; status: string; subscription_id: string | null }>(
-          'SELECT id, status, subscription_id FROM payments WHERE provider_payment_id = $1 OR provider_payment_id = $2 LIMIT 1',
+        if (
+          !verified.verified ||
+          verified.userId !== req.principal!.userId ||
+          verified.providerSessionId !== parsed.data.sessionId ||
+          !verified.planId ||
+          !Number.isSafeInteger(verified.amountCents) ||
+          verified.amountCents <= 0 ||
+          !['USD', 'TRY', 'EUR'].includes(verified.currency)
+        ) {
+          throw new Error('PAYMENT_PROVIDER_DATA_INVALID');
+        }
+
+        const payRes = await tx.query<{
+          id: string;
+          user_id: string;
+          plan_id: string;
+          provider: string;
+          status: string;
+          subscription_id: string | null;
+          amount_cents: number;
+          currency: 'USD' | 'TRY' | 'EUR';
+        }>(
+          `SELECT id, user_id, plan_id, provider, status, subscription_id, amount_cents, currency
+           FROM payments
+           WHERE provider_payment_id = $1 OR provider_payment_id = $2
+           FOR UPDATE`,
           [verified.providerSessionId, verified.providerPaymentId],
         );
+        const payment = payRes.rows[0];
+        if (
+          !payment ||
+          payment.user_id !== req.principal!.userId ||
+          payment.user_id !== verified.userId ||
+          payment.plan_id !== verified.planId ||
+          payment.provider !== provider.name ||
+          payment.amount_cents !== verified.amountCents ||
+          payment.currency !== verified.currency
+        ) {
+          throw new Error('PAYMENT_RECORD_MISMATCH');
+        }
 
-        if (payRes.rows[0]?.status === 'succeeded' && payRes.rows[0].subscription_id) {
-          return {
-            alreadyProcessed: true,
-            subscriptionId: payRes.rows[0].subscription_id,
-          };
+        if (payment.status === 'succeeded' && payment.subscription_id) {
+          return { alreadyProcessed: true, subscriptionId: payment.subscription_id };
+        }
+        if (payment.status !== 'pending') {
+          throw new Error('PAYMENT_NOT_PENDING');
         }
 
         const planRes = await tx.query<{ duration_days: number }>(
           'SELECT duration_days FROM subscription_plans WHERE id = $1 LIMIT 1',
-          [verified.planId],
+          [payment.plan_id],
         );
-        const durationDays = planRes.rows[0]?.duration_days ?? 30;
+        const durationDays = planRes.rows[0]?.duration_days;
+        if (!durationDays || durationDays < 1) {
+          throw new Error('PAYMENT_PLAN_INVALID');
+        }
 
         const sub = await activateOrExtendSubscriptionTx(tx, {
-          userId: verified.userId,
-          planId: verified.planId,
+          userId: payment.user_id,
+          planId: payment.plan_id,
           durationDays,
           paymentProvider: 'stripe',
           providerRef: verified.providerPaymentId,
         });
 
-        if (payRes.rows[0]) {
-          await tx.query(
-            `UPDATE payments
-             SET status = 'succeeded', subscription_id = $1, provider_payment_id = $2, verified_at = NOW(), updated_at = NOW()
-             WHERE id = $3`,
-            [sub.subscriptionId, verified.providerPaymentId, payRes.rows[0].id],
-          );
-        } else {
-          await tx.query(
-            `INSERT INTO payments (id, user_id, subscription_id, plan_id, provider, provider_payment_id, idempotency_key, status, amount_cents, currency, verified_at)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, 'succeeded', $8, $9, NOW())`,
-            [
-              `pay_${crypto.randomUUID()}`,
-              verified.userId,
-              sub.subscriptionId,
-              verified.planId,
-              provider.name,
-              verified.providerPaymentId,
-              `verify_${verified.providerSessionId}`,
-              verified.amountCents,
-              verified.currency,
-            ],
-          );
-        }
+        await tx.query(
+          `UPDATE payments
+           SET status = 'succeeded', subscription_id = $1, provider_payment_id = $2, verified_at = NOW(), updated_at = NOW()
+           WHERE id = $3 AND status = 'pending'`,
+          [sub.subscriptionId, verified.providerPaymentId, payment.id],
+        );
 
         return { alreadyProcessed: false, subscriptionId: sub.subscriptionId, expiresAt: sub.expiresAt };
       });
@@ -477,13 +539,82 @@ export function createSubscriptionAndPaymentRouters() {
 
     try {
       const outcome = await withDbTransaction(async (tx) => {
+        if (
+          !verified.verified ||
+          !verified.providerEventId ||
+          !verified.providerSessionId ||
+          !verified.providerPaymentId ||
+          !verified.userId ||
+          !verified.planId ||
+          !Number.isSafeInteger(verified.amountCents) ||
+          verified.amountCents <= 0 ||
+          !['USD', 'TRY', 'EUR'].includes(verified.currency)
+        ) {
+          throw new Error('PAYMENT_PROVIDER_DATA_INVALID');
+        }
+
+        const existingPay = await tx.query<{
+          id: string;
+          user_id: string;
+          plan_id: string;
+          provider: string;
+          status: string;
+          subscription_id: string | null;
+          amount_cents: number;
+          currency: 'USD' | 'TRY' | 'EUR';
+        }>(
+          `SELECT id, user_id, plan_id, provider, status, subscription_id, amount_cents, currency
+           FROM payments
+           WHERE provider_payment_id = $1 OR provider_payment_id = $2
+           FOR UPDATE`,
+          [verified.providerSessionId, verified.providerPaymentId],
+        );
+        const payment = existingPay.rows[0];
+        if (
+          !payment ||
+          payment.user_id !== verified.userId ||
+          payment.plan_id !== verified.planId ||
+          payment.provider !== provider.name ||
+          payment.amount_cents !== verified.amountCents ||
+          payment.currency !== verified.currency
+        ) {
+          throw new Error('PAYMENT_RECORD_MISMATCH');
+        }
+
         const dup = await tx.query<{ id: string }>(
           'SELECT id FROM webhook_events WHERE event_id = $1 LIMIT 1',
           [verified.providerEventId],
         );
-        if (dup.rows.length > 0) {
+        if (dup.rows.length > 0 || payment.status === 'succeeded') {
           return { duplicate: true };
         }
+        if (payment.status !== 'pending') {
+          throw new Error('PAYMENT_NOT_PENDING');
+        }
+
+        const planRes = await tx.query<{ duration_days: number }>(
+          'SELECT duration_days FROM subscription_plans WHERE id = $1 LIMIT 1',
+          [payment.plan_id],
+        );
+        const durationDays = planRes.rows[0]?.duration_days;
+        if (!durationDays || durationDays < 1) {
+          throw new Error('PAYMENT_PLAN_INVALID');
+        }
+
+        const sub = await activateOrExtendSubscriptionTx(tx, {
+          userId: payment.user_id,
+          planId: payment.plan_id,
+          durationDays,
+          paymentProvider: 'stripe',
+          providerRef: verified.providerPaymentId,
+        });
+
+        await tx.query(
+          `UPDATE payments
+           SET status = 'succeeded', subscription_id = $1, provider_payment_id = $2, verified_at = NOW(), updated_at = NOW()
+           WHERE id = $3 AND status = 'pending'`,
+          [sub.subscriptionId, verified.providerPaymentId, payment.id],
+        );
 
         await tx.query(
           `INSERT INTO webhook_events (id, provider, event_id, event_type, signature_verified, payload_summary)
@@ -500,54 +631,6 @@ export function createSubscriptionAndPaymentRouters() {
             }),
           ],
         );
-
-        const existingPay = await tx.query<{ id: string; status: string }>(
-          'SELECT id, status FROM payments WHERE provider_payment_id = $1 OR provider_payment_id = $2 LIMIT 1',
-          [verified.providerSessionId, verified.providerPaymentId],
-        );
-
-        if (existingPay.rows[0]?.status === 'succeeded') {
-          return { duplicate: true };
-        }
-
-        const planRes = await tx.query<{ duration_days: number }>(
-          'SELECT duration_days FROM subscription_plans WHERE id = $1 LIMIT 1',
-          [verified.planId],
-        );
-        const durationDays = planRes.rows[0]?.duration_days ?? 30;
-
-        const sub = await activateOrExtendSubscriptionTx(tx, {
-          userId: verified.userId,
-          planId: verified.planId,
-          durationDays,
-          paymentProvider: 'stripe',
-          providerRef: verified.providerPaymentId,
-        });
-
-        if (existingPay.rows[0]) {
-          await tx.query(
-            `UPDATE payments
-             SET status = 'succeeded', subscription_id = $1, provider_payment_id = $2, verified_at = NOW(), updated_at = NOW()
-             WHERE id = $3`,
-            [sub.subscriptionId, verified.providerPaymentId, existingPay.rows[0].id],
-          );
-        } else {
-          await tx.query(
-            `INSERT INTO payments (id, user_id, subscription_id, plan_id, provider, provider_payment_id, idempotency_key, status, amount_cents, currency, verified_at)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, 'succeeded', $8, $9, NOW())`,
-            [
-              `pay_${crypto.randomUUID()}`,
-              verified.userId,
-              sub.subscriptionId,
-              verified.planId,
-              provider.name,
-              verified.providerPaymentId,
-              `wh_${verified.providerEventId}`,
-              verified.amountCents,
-              verified.currency,
-            ],
-          );
-        }
 
         return { duplicate: false, subscriptionId: sub.subscriptionId };
       });

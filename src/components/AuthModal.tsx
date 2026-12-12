@@ -4,14 +4,18 @@ import { useApp } from '../context/AppContext';
 
 type AuthMode = 'signin' | 'register' | 'verify' | 'forgot';
 
+const GOOGLE_ONLY_AUTH = import.meta.env.VITE_STREAMX_GOOGLE_ONLY_AUTH === 'true';
+
 export function AuthModal() {
   const {
     t,
+    lang,
     authModalOpen,
     closeAuthModal,
     loginWithEmail,
     registerWithEmail,
     verifyEmailToken,
+    resendVerificationEmail,
     requestPasswordReset,
     confirmPasswordReset,
     signInWithGoogleAccount,
@@ -70,7 +74,19 @@ export function AuthModal() {
       }
       setMode('verify');
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Registration failed');
+      const code = err instanceof Error ? err.message : 'REGISTRATION_FAILED';
+      if (code === 'EMAIL_DELIVERY_UNAVAILABLE') {
+        setMode('verify');
+        setErrorMsg(
+          lang === 'ar'
+            ? 'تم إنشاء الحساب، لكن تعذّر إرسال الرسالة. استخدم إعادة إرسال رمز التأكيد.'
+            : lang === 'tr'
+              ? 'Hesap oluşturuldu ancak e-posta gönderilemedi. Doğrulama kodunu yeniden gönderin.'
+              : 'Your account was created, but the email could not be delivered. Use Resend verification code.',
+        );
+      } else {
+        setErrorMsg(code);
+      }
     } finally {
       setBusy(false);
     }
@@ -86,6 +102,26 @@ export function AuthModal() {
       setMode('signin');
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Verification failed');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleResendVerification = async () => {
+    resetMessages();
+    setBusy(true);
+    try {
+      const res = await resendVerificationEmail(email);
+      if (res.devVerificationToken) setToken(res.devVerificationToken);
+      setInfoMsg(
+        lang === 'ar'
+          ? 'أرسلنا رمز تأكيد جديد إلى بريدك الإلكتروني.'
+          : lang === 'tr'
+            ? 'Yeni doğrulama kodu e-posta adresinize gönderildi.'
+            : 'A new verification code has been sent to your email.',
+      );
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Email delivery failed');
     } finally {
       setBusy(false);
     }
@@ -152,6 +188,21 @@ export function AuthModal() {
         </div>
 
         <div className="p-6 space-y-5">
+          {GOOGLE_ONLY_AUTH && errorMsg && (
+            <div className="p-3 rounded-lg bg-rose-500/10 border border-rose-500/30 text-xs text-rose-300">
+              {errorMsg}
+            </div>
+          )}
+
+          {GOOGLE_ONLY_AUTH && infoMsg && (
+            <div className="p-3 rounded-lg bg-emerald-500/10 border border-emerald-500/30 text-xs text-emerald-300 flex items-start gap-2">
+              <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
+              <span className="break-all">{infoMsg}</span>
+            </div>
+          )}
+
+          {!GOOGLE_ONLY_AUTH && (
+          <>
           {/* Mode Tabs */}
           <div className="grid grid-cols-2 gap-1.5 p-1 bg-[#07080A] border border-white/10 rounded-xl">
             <button
@@ -330,6 +381,14 @@ export function AuthModal() {
               >
                 {t.auth.submitVerifyEmail}
               </button>
+              <button
+                type="button"
+                disabled={busy || !email.trim()}
+                onClick={() => void handleResendVerification()}
+                className="w-full py-2 text-xs font-semibold text-[#E5A93B] hover:text-[#F0B94E] disabled:opacity-50 cursor-pointer"
+              >
+                {lang === 'ar' ? 'إعادة إرسال رمز التأكيد' : lang === 'tr' ? 'Doğrulama kodunu yeniden gönder' : 'Resend verification code'}
+              </button>
             </form>
           )}
 
@@ -381,12 +440,25 @@ export function AuthModal() {
             </form>
           )}
 
+          </>
+          )}
+
+          {GOOGLE_ONLY_AUTH && (
+            <p className="text-center text-xs leading-6 text-[#9AA2B1]">
+              {lang === 'ar'
+                ? 'سجّل الدخول باستخدام حساب Google موثّق. تسجيل البريد وكلمة المرور غير متاح في هذه البيئة.'
+                : lang === 'tr'
+                  ? 'Doğrulanmış Google hesabınızla giriş yapın. E-posta ve şifre kaydı bu ortamda kapalıdır.'
+                  : 'Sign in with a verified Google account. Email and password authentication is disabled in this environment.'}
+            </p>
+          )}
+
           {/* Divider + Google Sign-In */}
-          <div className="flex items-center gap-3 text-xs text-[#9AA2B1]">
+          {!GOOGLE_ONLY_AUTH && <div className="flex items-center gap-3 text-xs text-[#9AA2B1]">
             <div className="flex-1 h-px bg-white/10" />
             <span>{t.auth.orDivider}</span>
             <div className="flex-1 h-px bg-white/10" />
-          </div>
+          </div>}
 
           <button
             type="button"

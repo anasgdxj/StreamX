@@ -41,7 +41,43 @@ export function createApiApp(): Express {
   return app;
 }
 
+export function assertProductionConfiguration(): void {
+  if (process.env.NODE_ENV !== 'production') return;
+
+  const requiredSecrets = ['SESSION_SIGNING_SECRET', 'PLAYBACK_SIGNING_SECRET'];
+  const missing = requiredSecrets.filter((name) => {
+    const value = process.env[name]?.trim() || '';
+    return value.length < 32;
+  });
+
+  const emailPasswordAuthMode = process.env.STREAMX_EMAIL_PASSWORD_AUTH_ENABLED?.trim().toLowerCase() || 'true';
+  if (emailPasswordAuthMode !== 'true' && emailPasswordAuthMode !== 'false') {
+    missing.push('STREAMX_EMAIL_PASSWORD_AUTH_ENABLED must be true or false');
+  }
+
+  if (process.env.PGSSL?.trim().toLowerCase() !== 'true') missing.push('PGSSL=true');
+  if (emailPasswordAuthMode === 'true') {
+    if (!process.env.RESEND_API_KEY?.trim()) missing.push('RESEND_API_KEY');
+    const emailFrom = process.env.STREAMX_EMAIL_FROM?.trim() || '';
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailFrom)) {
+      missing.push('STREAMX_EMAIL_FROM');
+    }
+  }
+
+  const ownerEmail = process.env.STREAMX_SUPER_ADMIN_EMAIL?.trim() || '';
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(ownerEmail)) {
+    missing.push('STREAMX_SUPER_ADMIN_EMAIL');
+  }
+
+  if (missing.length > 0) {
+    throw new Error(
+      `Invalid production configuration. Set valid values (signing secrets must be at least 32 characters): ${missing.join(', ')}`,
+    );
+  }
+}
+
 async function startServer() {
+  assertProductionConfiguration();
   const app = createApiApp();
   const PORT = Number(process.env.PORT || 3000);
 

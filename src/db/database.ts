@@ -29,6 +29,9 @@ function hasExternalPostgresConfig(): boolean {
 }
 
 async function getRawDriver(): Promise<{ kind: 'pg'; pool: Pool } | { kind: 'pglite'; db: PGlite }> {
+  if (process.env.NODE_ENV === 'production' && !hasExternalPostgresConfig()) {
+    throw new Error('PRODUCTION_REQUIRES_EXTERNAL_POSTGRES');
+  }
   if (hasExternalPostgresConfig() && process.env.STREAMX_PG_MEMORY !== '1') {
     if (!pgPool) {
       if (process.env.DATABASE_URL?.trim()) {
@@ -36,7 +39,9 @@ async function getRawDriver(): Promise<{ kind: 'pg'; pool: Pool } | { kind: 'pgl
           connectionString: process.env.DATABASE_URL.trim(),
           max: 15,
           idleTimeoutMillis: 30_000,
-          ssl: process.env.PGSSL === 'true' ? { rejectUnauthorized: false } : false,
+          ssl: process.env.PGSSL?.trim().toLowerCase() === 'true'
+            ? { rejectUnauthorized: process.env.PGSSL_REJECT_UNAUTHORIZED?.trim().toLowerCase() !== 'false' }
+            : false,
         });
       } else {
         pgPool = new Pool({
@@ -47,7 +52,9 @@ async function getRawDriver(): Promise<{ kind: 'pg'; pool: Pool } | { kind: 'pgl
           database: process.env.PGDATABASE!.trim(),
           max: 15,
           idleTimeoutMillis: 30_000,
-          ssl: process.env.PGSSL === 'true' ? { rejectUnauthorized: false } : false,
+          ssl: process.env.PGSSL?.trim().toLowerCase() === 'true'
+            ? { rejectUnauthorized: process.env.PGSSL_REJECT_UNAUTHORIZED?.trim().toLowerCase() !== 'false' }
+            : false,
         });
       }
     }

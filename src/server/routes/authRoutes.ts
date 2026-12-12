@@ -4,6 +4,8 @@ import { z } from 'zod';
 import { dbQuery, withDbTransaction } from '../../db/database.ts';
 import { requireAuth, type RbacRoleSlug } from '../middleware/authRbac.ts';
 import { createRateLimiter } from '../middleware/security.ts';
+import { sendAuthEmail } from '../services/emailService.ts';
+import { canAuthorizeDevice } from '../../utils/streamxLogic.ts';
 import {
   generateRandomToken,
   hashPassword,
@@ -90,6 +92,23 @@ export function createAuthRouter(): Router {
     code: 'AUTH_RATE_LIMIT_EXCEEDED',
   });
 
+  const emailPasswordRoutes = new Set([
+    '/register',
+    '/verify-email',
+    '/resend-verification',
+    '/login',
+    '/forgot-password',
+    '/reset-password',
+  ]);
+  router.use((req, res, next) => {
+    const enabled = process.env.STREAMX_EMAIL_PASSWORD_AUTH_ENABLED?.trim().toLowerCase() !== 'false';
+    if (!enabled && emailPasswordRoutes.has(req.path)) {
+      res.status(404).json({ error: 'EMAIL_PASSWORD_AUTH_DISABLED' });
+      return;
+    }
+    next();
+  });
+
   // POST /api/v1/auth/register
   router.post('/register', authRateLimit, async (req, res) => {
     const parsed = registerSchema.safeParse(req.body);
@@ -150,19 +169,32 @@ export function createAuthRouter(): Router {
         );
       });
 
+      const emailSent = await sendAuthEmail({
+        to: email,
+        token: rawVerifyToken,
+        purpose: 'verify_email',
+        language: preferredLang,
+      });
+
       const responsePayload: Record<string, unknown> = {
         ok: true,
         userId,
         email,
         emailVerified: false,
         verificationRequired: true,
+        emailSent,
       };
       if (process.env.NODE_ENV !== 'production') {
         responsePayload.devVerificationToken = rawVerifyToken;
       }
       res.status(201).json(responsePayload);
     } catch (err) {
-      console.error('Registration failed:', err);
+      const message = err instanceof Error ? err.message : '';
+      console.error('Registration failed');
+      if (message.startsWith('AUTH_EMAIL_')) {
+        res.status(503).json({ error: 'EMAIL_DELIVERY_UNAVAILABLE' });
+        return;
+      }
       res.status(500).json({ error: 'REGISTRATION_FAILED' });
     }
   });
@@ -182,7 +214,7 @@ export function createAuthRouter(): Router {
           `SELECT id, user_id, expires_at, used_at
            FROM auth_tokens
            WHERE token_hash = $1 AND purpose = 'email_verify'
-           LIMIT 1`,
+           LIMIT 1 FOR UPDATE`,
           [tokenHash],
         );
         const tok = tokRes.rows[0];
@@ -202,6 +234,62 @@ export function createAuthRouter(): Router {
     } catch (err) {
       console.error('Email verification error:', err);
       res.status(500).json({ error: 'EMAIL_VERIFICATION_FAILED' });
+    }
+  });
+
+  // POST /api/v1/auth/resend-verification
+  router.post('/resend-verification', authRateLimit, async (req, res) => {
+    const parsed = forgotPasswordSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'INVALID_EMAIL' });
+      return;
+    }
+    const email = parsed.data.email.toLowerCase();
+    try {
+      const userRes = await dbQuery<{ id: string; email_verified: boolean; preferred_lang: 'ar' | 'en' | 'tr' | null }>(
+        `SELECT u.id, u.email_verified, up.preferred_lang
+         FROM users u LEFT JOIN user_profiles up ON up.user_id = u.id
+         WHERE LOWER(u.email) = $1 LIMIT 1`,
+        [email],
+      );
+      const user = userRes.rows[0];
+      if (!user || user.email_verified) {
+        res.json({ ok: true });
+        return;
+      }
+      const rawToken = generateRandomToken('ev_');
+      const tokenHash = sha256Hex(rawToken);
+      const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
+      await withDbTransaction(async (tx) => {
+        await tx.query(
+          `UPDATE auth_tokens SET used_at = NOW()
+           WHERE user_id = $1 AND purpose = 'email_verify' AND used_at IS NULL`,
+          [user.id],
+        );
+        await tx.query(
+          `INSERT INTO auth_tokens (id, user_id, purpose, token_hash, expires_at)
+           VALUES ($1, $2, 'email_verify', $3, $4)`,
+          [`tok_${crypto.randomUUID()}`, user.id, tokenHash, expiresAt],
+        );
+      });
+      const emailSent = await sendAuthEmail({
+        to: email,
+        token: rawToken,
+        purpose: 'verify_email',
+        language: user.preferred_lang || 'ar',
+      });
+      const payload: Record<string, unknown> = { ok: true, emailSent };
+      if (process.env.NODE_ENV !== 'production') payload.devVerificationToken = rawToken;
+      res.json(payload);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : '';
+      if (message.startsWith('AUTH_EMAIL_')) {
+        console.error('Verification email delivery failed');
+        res.json({ ok: true });
+        return;
+      }
+      console.error('Verification resend request failed');
+      res.status(500).json({ error: 'VERIFICATION_RESEND_FAILED' });
     }
   });
 
@@ -246,8 +334,10 @@ export function createAuthRouter(): Router {
         return;
       }
 
-      if (user.status === 'suspended') {
-        res.status(403).json({ error: 'ACCOUNT_SUSPENDED' });
+      if (user.status !== 'active') {
+        res.status(403).json({
+          error: user.status === 'suspended' ? 'ACCOUNT_SUSPENDED' : 'ACCOUNT_LOCKED_BY_ADMIN',
+        });
         return;
       }
 
@@ -287,6 +377,11 @@ export function createAuthRouter(): Router {
         return;
       }
 
+      if (!user.email_verified) {
+        res.status(403).json({ error: 'EMAIL_NOT_VERIFIED' });
+        return;
+      }
+
       const sessionId = `ses_${crypto.randomUUID()}`;
       const expiresAtMs = Date.now() + SESSION_TTL_MS;
       const token = signSessionToken({ sid: sessionId, uid: user.id, exp: expiresAtMs });
@@ -295,7 +390,29 @@ export function createAuthRouter(): Router {
       const deviceName = (parsed.data.deviceName || 'Web Browser').slice(0, 120);
       const platform = parsed.data.platform || 'web';
 
-      await withDbTransaction(async (tx) => {
+      const [permRes, subSummary] = await Promise.all([
+        dbQuery<{ code: string }>(
+          `SELECT p.code FROM role_permissions rp JOIN permissions p ON p.id = rp.permission_id WHERE rp.role_id = $1`,
+          [user.role_id],
+        ),
+        getActiveSubscriptionSummary(user.id),
+      ]);
+      const isAdminRole = permRes.rows.some((permission) => permission.code === 'admin:access');
+
+      const deviceAllowed = await withDbTransaction(async (tx) => {
+        // Serialize login-time device admission with explicit device registration.
+        await tx.query('SELECT id FROM users WHERE id = $1 FOR UPDATE', [user.id]);
+        if (!isAdminRole) {
+          const devicesRes = await tx.query<{ device_id: string }>(
+            'SELECT device_id FROM user_devices WHERE user_id = $1',
+            [user.id],
+          );
+          const existingDeviceIds = devicesRes.rows.map((device) => device.device_id);
+          if (!canAuthorizeDevice(existingDeviceIds, deviceId, subSummary.maxDevices)) {
+            return false;
+          }
+        }
+
         await tx.query(
           `UPDATE users
            SET failed_login_attempts = 0, locked_until = NULL, last_login_at = NOW(), updated_at = NOW()
@@ -322,15 +439,13 @@ export function createAuthRouter(): Router {
            DO UPDATE SET device_name = EXCLUDED.device_name, platform = EXCLUDED.platform, last_ip = EXCLUDED.last_ip, last_active_at = NOW()`,
           [`dev_${crypto.randomUUID()}`, user.id, deviceId, deviceName, platform, (req.ip || '').slice(0, 64)],
         );
+        return true;
       });
 
-      const [permRes, subSummary] = await Promise.all([
-        dbQuery<{ code: string }>(
-          `SELECT p.code FROM role_permissions rp JOIN permissions p ON p.id = rp.permission_id WHERE rp.role_id = $1`,
-          [user.role_id],
-        ),
-        getActiveSubscriptionSummary(user.id),
-      ]);
+      if (!deviceAllowed) {
+        res.status(403).json({ error: 'DEVICE_LIMIT_REACHED', maxDevices: subSummary.maxDevices });
+        return;
+      }
 
       res.json({
         token,
@@ -379,8 +494,10 @@ export function createAuthRouter(): Router {
 
     const email = parsed.data.email.toLowerCase();
     try {
-      const userRes = await dbQuery<{ id: string }>(
-        'SELECT id FROM users WHERE LOWER(email) = $1 LIMIT 1',
+      const userRes = await dbQuery<{ id: string; preferred_lang: 'ar' | 'en' | 'tr' | null }>(
+        `SELECT u.id, up.preferred_lang FROM users u
+         LEFT JOIN user_profiles up ON up.user_id = u.id
+         WHERE LOWER(u.email) = $1 LIMIT 1`,
         [email],
       );
       const user = userRes.rows[0];
@@ -390,18 +507,37 @@ export function createAuthRouter(): Router {
         const rawResetToken = generateRandomToken('pr_');
         const tokenHash = sha256Hex(rawResetToken);
         const expiresAt = new Date(Date.now() + 20 * 60 * 1000).toISOString();
-        await dbQuery(
-          `INSERT INTO auth_tokens (id, user_id, purpose, token_hash, expires_at)
-           VALUES ($1, $2, 'password_reset', $3, $4)`,
-          [`tok_${crypto.randomUUID()}`, user.id, tokenHash, expiresAt],
-        );
+        await withDbTransaction(async (tx) => {
+          await tx.query(
+            `UPDATE auth_tokens SET used_at = NOW()
+             WHERE user_id = $1 AND purpose = 'password_reset' AND used_at IS NULL`,
+            [user.id],
+          );
+          await tx.query(
+            `INSERT INTO auth_tokens (id, user_id, purpose, token_hash, expires_at)
+             VALUES ($1, $2, 'password_reset', $3, $4)`,
+            [`tok_${crypto.randomUUID()}`, user.id, tokenHash, expiresAt],
+          );
+        });
+        await sendAuthEmail({
+          to: email,
+          token: rawResetToken,
+          purpose: 'password_reset',
+          language: user.preferred_lang || 'ar',
+        });
         if (process.env.NODE_ENV !== 'production') {
           payload.devResetToken = rawResetToken;
         }
       }
       res.json(payload);
     } catch (err) {
-      console.error('Forgot password error:', err);
+      const message = err instanceof Error ? err.message : '';
+      if (message.startsWith('AUTH_EMAIL_')) {
+        console.error('Password reset email delivery failed');
+        res.json({ ok: true });
+        return;
+      }
+      console.error('Forgot password request failed');
       res.status(500).json({ error: 'PASSWORD_RESET_REQUEST_FAILED' });
     }
   });
@@ -422,7 +558,7 @@ export function createAuthRouter(): Router {
           `SELECT id, user_id, expires_at, used_at
            FROM auth_tokens
            WHERE token_hash = $1 AND purpose = 'password_reset'
-           LIMIT 1`,
+           LIMIT 1 FOR UPDATE`,
           [tokenHash],
         );
         const tok = tokRes.rows[0];

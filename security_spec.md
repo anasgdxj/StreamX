@@ -1,22 +1,38 @@
-# StreamX Firestore Security Specification (Phase 0)
+# StreamX Firestore Access Policy
 
-## 1. Data Invariants
-1. **Role & Privilege Isolation**: No user can assign themselves `admin` or `moderator` in `/users/{uid}` or `/admins/{uid}`. Admin access requires either a verified bootstrapped owner email (`anasgdxj1@gmail.com` with `email_verified == true`) or an existing `/admins/{uid}` document.
-2. **Subscription Integrity**: Non-admin users cannot flip `subscriptionStatus` to `'active'` or create a `/subscriptions/{subId}` record without atomically consuming a real, active `/activation_codes/{codeHash}` in the same Firestore batch (`existsAfter` / `getAfter` enforcement).
-3. **Stream URL Protection**: Licensed HLS/DASH URLs in `/media_sources/{sourceId}` cannot be listed by non-admins and cannot be read unless `isAdmin()`, `isFreePreview == true`, or the user has an active, non-expired subscription.
-4. **PII Isolation**: User profiles (`/users/{uid}`), devices, watch history, favorites, and notifications are readable and writable only by the authenticated owner or an admin.
-5. **Immutable Audit Trail**: `/audit_logs/{logId}` entries are append-only for admins and cannot be updated or deleted.
+## Authority boundary
 
-## 2. The "Dirty Dozen" Adversarial Payloads
-1. **Self-Admin Escalation on Create**: `POST /users/{uid}` with `role: "admin"`. Expected: `PERMISSION_DENIED`.
-2. **Self-Subscription Spoofing on Update**: `PATCH /users/{uid}` changing `subscriptionStatus: "active"` without atomic batch code redemption. Expected: `PERMISSION_DENIED`.
-3. **Shadow Field Injection**: `PATCH /users/{uid}` including extra field `isVipBypass: true`. Expected: `PERMISSION_DENIED`.
-4. **Unverified Email Admin Spoof**: Token with `email: "anasgdxj1@gmail.com"` and `email_verified: false` accessing `/admins`. Expected: `PERMISSION_DENIED`.
-5. **Non-Admin Listing Protected Stream Sources**: `LIST /media_sources` as standard subscriber. Expected: `PERMISSION_DENIED`.
-6. **Free User Reading Paid Stream Source**: `GET /media_sources/{paidId}` as user with `subscriptionStatus: "none"`. Expected: `PERMISSION_DENIED`.
-7. **Activation Code Enumeration**: `LIST /activation_codes` as non-admin user. Expected: `PERMISSION_DENIED`.
-8. **Activation Code Replay Attack**: Redeeming an already `'redeemed'` `/activation_codes/{codeHash}`. Expected: `PERMISSION_DENIED`.
-9. **Orphaned Code Redemption (No Subscription Created)**: Updating `/activation_codes/{codeHash}` to `'redeemed'` without creating matching `/subscriptions/{subId}` in same batch. Expected: `PERMISSION_DENIED`.
-10. **Cross-User PII Read**: `GET /users/{otherUid}/devices/{devId}` as another user. Expected: `PERMISSION_DENIED`.
-11. **Timestamp Forgery**: Creating a `/users/{uid}/favorites/{itemId}` with backdated `createdAt != request.time`. Expected: `PERMISSION_DENIED`.
-12. **Audit Log Tampering**: `DELETE /audit_logs/{logId}` or `PATCH /audit_logs/{logId}` even by an admin. Expected: `PERMISSION_DENIED`.
+The active StreamX application uses the PostgreSQL-backed API as its sole authority for users, roles, subscriptions, payments, catalog records, media-source records, devices, watch history, notifications, and audit logs.
+
+The active UI obtains application data through `/api/v1/*`. Firebase Authentication is used to obtain and verify identity tokens; it is not an authorization database. The legacy client Firestore service is not part of the active application data path.
+
+## Rules
+
+`firestore.rules` intentionally applies a default-deny policy:
+
+- Anonymous clients may only read the fixed `test/connection` document used by the Firebase connectivity probe.
+- All other document reads and writes are denied, including for authenticated users.
+- No Firestore document grants an administrator role, subscription, payment status, entitlement, or media access.
+- PostgreSQL RBAC and the API are the only application authorization path.
+
+## Deployment requirement
+
+Updating `firestore.rules` in GitHub does not publish the rules to Firebase automatically. Publish the file to the StreamX Firebase project through the Firebase Console or an explicitly configured Firebase CLI deployment.
+
+After publishing, verify:
+1. A read of `test/connection` succeeds.
+2. Reads of `users/{uid}`, `admins/{uid}`, `media_sources/{id}`, `subscriptions/{id}`, and catalog collections are denied, including for a signed-in user.
+3. Every attempted Firestore write is denied.
+
+Do not re-enable legacy collection permissions without an explicit architecture review and tests. Never hard-code an owner email into Firestore rules; administrator identity and grants belong to PostgreSQL RBAC.
+
+
+## Firebase identity linking
+
+Firebase ID-token exchange is accepted only when the token has a non-empty UID, a syntactically valid email, and `email_verified === true`. A verified token may link to an existing PostgreSQL account only when its normalized email matches and the account has no conflicting Firebase UID. Ambiguous matches or identity conflicts are rejected. The selected PostgreSQL user row is locked during the link transaction to prevent concurrent identity races.
+
+A Firebase UID match with a different stored email is rejected and must be resolved through an explicit account email-change/recovery workflow; do not silently merge identities by email.
+
+## Production CORS
+
+Production CORS trusts only the configured `APP_URL` origin and exact entries in `CORS_ORIGINS`. It must not derive trust from request `Host` or `X-Forwarded-Host` headers. Configure every legitimate browser origin explicitly. Non-browser mobile clients that do not send an Origin header continue through normal API authentication and authorization.

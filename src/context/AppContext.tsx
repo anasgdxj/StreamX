@@ -90,6 +90,7 @@ interface AppContextValue {
     displayName: string,
   ) => Promise<{ devVerificationToken?: string }>;
   verifyEmailToken: (token: string) => Promise<void>;
+  resendVerificationEmail: (email: string) => Promise<{ devVerificationToken?: string }>;
   requestPasswordReset: (email: string) => Promise<{ devResetToken?: string }>;
   confirmPasswordReset: (token: string, newPassword: string) => Promise<void>;
   signOut: () => Promise<void>;
@@ -162,9 +163,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     setCatalogError(null);
     try {
       const [catRes, epgRes, healthRes] = await Promise.all([
-        fetch('/api/v1/catalog'),
-        fetch('/api/v1/channels/epg').catch(() => null),
-        fetch('/api/v1/health').catch(() => null),
+        apiFetch('/api/v1/catalog'),
+        apiFetch('/api/v1/channels/epg').catch(() => null),
+        apiFetch('/api/v1/health').catch(() => null),
       ]);
       if (!catRes.ok) {
         throw new Error(`CATALOG_HTTP_${catRes.status}`);
@@ -351,12 +352,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const signInWithGoogleAccount = useCallback(async () => {
     await signInWithGoogle();
-    await refreshUserState();
-  }, [refreshUserState]);
+  }, []);
 
   const loginWithEmail = useCallback(
     async (email: string, password: string) => {
-      const res = await fetch('/api/v1/auth/login', {
+      const res = await apiFetch('/api/v1/auth/login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -379,7 +379,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const registerWithEmail = useCallback(
     async (email: string, password: string, displayName: string) => {
-      const res = await fetch('/api/v1/auth/register', {
+      const res = await apiFetch('/api/v1/auth/register', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email, password, displayName, preferredLang: lang }),
@@ -394,7 +394,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   );
 
   const verifyEmailToken = useCallback(async (token: string) => {
-    const res = await fetch('/api/v1/auth/verify-email', {
+    const res = await apiFetch('/api/v1/auth/verify-email', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ token }),
@@ -405,8 +405,21 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     }
   }, []);
 
+  const resendVerificationEmail = useCallback(async (email: string) => {
+    const res = await apiFetch('/api/v1/auth/resend-verification', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email }),
+    });
+    const body = (await res.json()) as { error?: string; devVerificationToken?: string };
+    if (!res.ok) {
+      throw new Error(body.error || 'EMAIL_DELIVERY_UNAVAILABLE');
+    }
+    return { devVerificationToken: body.devVerificationToken };
+  }, []);
+
   const requestPasswordReset = useCallback(async (email: string) => {
-    const res = await fetch('/api/v1/auth/forgot-password', {
+    const res = await apiFetch('/api/v1/auth/forgot-password', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ email }),
@@ -419,7 +432,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const confirmPasswordReset = useCallback(async (token: string, newPassword: string) => {
-    const res = await fetch('/api/v1/auth/reset-password', {
+    const res = await apiFetch('/api/v1/auth/reset-password', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ token, newPassword }),
@@ -592,6 +605,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         loginWithEmail,
         registerWithEmail,
         verifyEmailToken,
+        resendVerificationEmail,
         requestPasswordReset,
         confirmPasswordReset,
         signOut,

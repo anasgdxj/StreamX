@@ -1,3 +1,4 @@
+import { apiFetch } from '../lib/apiClient';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { ArrowLeft, Bookmark, Check, Play, RotateCcw, Star } from 'lucide-react';
 import { useApp } from '../context/AppContext';
@@ -40,7 +41,7 @@ export function TitleDetailView({
     setLoading(true);
     setError(null);
     try {
-      const res = await fetch(`/api/v1/titles/${encodeURIComponent(titleId)}`);
+      const res = await apiFetch(`/api/v1/titles/${encodeURIComponent(titleId)}`);
       if (!res.ok) {
         throw new Error(`HTTP_${res.status}`);
       }

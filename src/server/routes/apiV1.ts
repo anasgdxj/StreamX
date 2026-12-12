@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import { Router } from 'express';
 import { z } from 'zod';
 import { dbQuery, getDatabaseEngineLabel } from '../../db/database.ts';
@@ -13,7 +14,7 @@ import { createSubscriptionAndPaymentRouters } from './subscriptionRoutes.ts';
 const playbackAuthorizeSchema = z.object({
   targetType: z.enum(['channel', 'movie', 'episode']),
   targetId: z.string().trim().regex(/^[a-zA-Z0-9_-]{1,128}$/),
-  deviceId: z.string().trim().max(128).optional(),
+  deviceId: z.string().trim().min(2).max(120),
 });
 
 interface EpgRow {
@@ -62,18 +63,44 @@ function buildChannelEpgSchedule(rows: EpgRow[], nowMs = Date.now()): EpgProgram
   });
 }
 
+const PREVIEW_UI_ORIGIN = 'https://streamx-ui-preview.onrender.com';
+
+export function isPreviewUnproxiedPlaybackEnabled(): boolean {
+  if (process.env.STREAMX_ENABLE_PREVIEW_UNPROXIED_PLAYBACK !== 'true') return false;
+  try {
+    const appOrigin = new URL(process.env.APP_URL ?? '').origin;
+    const corsOrigins = (process.env.CORS_ORIGINS ?? '')
+      .split(',')
+      .map((origin) => origin.trim())
+      .filter(Boolean);
+    return appOrigin === PREVIEW_UI_ORIGIN && corsOrigins.includes(PREVIEW_UI_ORIGIN);
+  } catch {
+    return false;
+  }
+}
+
 export function createApiV1Router(): Router {
   const router = Router();
 
-  router.get('/health', (_req, res) => {
-    res.json({
-      ok: true,
-      service: 'streamx-api',
-      version: 'v2',
-      databaseEngine: getDatabaseEngineLabel(),
-      platforms: ['web', 'android', 'android_tv'],
-      stripeConfigured: Boolean(process.env.STRIPE_SECRET_KEY?.trim()),
-    });
+  router.get('/health', async (_req, res) => {
+    try {
+      const dbCheck = await dbQuery<{ ok: number }>('SELECT 1 AS ok');
+      if (dbCheck.rows[0]?.ok !== 1) {
+        res.status(503).json({ ok: false, service: 'streamx-api', error: 'DATABASE_UNAVAILABLE' });
+        return;
+      }
+      res.json({
+        ok: true,
+        service: 'streamx-api',
+        version: 'v2',
+        databaseEngine: getDatabaseEngineLabel(),
+        platforms: ['web', 'android', 'android_tv'],
+        stripeConfigured: Boolean(process.env.STRIPE_SECRET_KEY?.trim()),
+      });
+    } catch (error) {
+      console.error('StreamX health check failed:', error);
+      res.status(503).json({ ok: false, service: 'streamx-api', error: 'DATABASE_UNAVAILABLE' });
+    }
   });
 
   // Public catalog metadata ONLY (never exposes protected media_sources stream URLs)
@@ -699,6 +726,9 @@ export function createApiV1Router(): Router {
 
   // Server-enforced playback authorization (checks token, active subscription, device slot, and PostgreSQL media_sources)
   router.post('/playback/authorize', async (req, res) => {
+    res.setHeader('Cache-Control', 'private, no-store, max-age=0');
+    res.setHeader('Pragma', 'no-cache');
+
     const parsed = playbackAuthorizeSchema.safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({ error: 'INVALID_PLAYBACK_REQUEST' });
@@ -706,6 +736,16 @@ export function createApiV1Router(): Router {
     }
 
     const { targetType, targetId, deviceId } = parsed.data;
+
+    // The current player contract sends the upstream media URL to clients.
+    // A signed playback token alone does not protect HLS/DASH manifests or
+    // segments at the upstream host. Fail closed in production until a
+    // server-side/edge playback gateway is implemented and configured.
+    if (process.env.NODE_ENV === 'production' && !isPreviewUnproxiedPlaybackEnabled()) {
+      res.status(503).json({ error: 'SECURE_PLAYBACK_DELIVERY_NOT_CONFIGURED' });
+      return;
+    }
+
     try {
       const sourceRes = await dbQuery<{
         stream_type: 'hls' | 'dash';
@@ -750,19 +790,27 @@ export function createApiV1Router(): Router {
           return;
         }
 
-        if (!isAdminRole && deviceId) {
+        if (!isAdminRole) {
           const devRes = await dbQuery<{ device_id: string }>(
-            'SELECT device_id FROM user_devices WHERE user_id = $1',
+            'SELECT device_id FROM user_devices WHERE user_id = $1 ORDER BY last_active_at DESC, created_at DESC',
             [principal.userId],
           );
-          const existingIds = devRes.rows.map((d) => d.device_id);
-          if (!canAuthorizeDevice(existingIds, deviceId, subSummary.maxDevices)) {
+          const registeredDeviceIds = devRes.rows.map((d) => d.device_id);
+          if (!registeredDeviceIds.includes(deviceId)) {
+            res.status(403).json({ error: 'DEVICE_NOT_REGISTERED' });
+            return;
+          }
+          if (!canAuthorizeDevice(registeredDeviceIds.slice(0, subSummary.maxDevices), deviceId, subSummary.maxDevices)) {
             res.status(403).json({
               error: 'DEVICE_LIMIT_REACHED',
               maxDevices: subSummary.maxDevices,
             });
             return;
           }
+          await dbQuery(
+            'UPDATE user_devices SET last_active_at = NOW(), last_ip = $1 WHERE user_id = $2 AND device_id = $3',
+            [(req.ip || '').slice(0, 64), principal.userId, deviceId],
+          );
         }
       }
 
@@ -781,13 +829,25 @@ export function createApiV1Router(): Router {
       }
 
       const expiresAt = Date.now() + 2 * 60 * 60 * 1000;
+      const sessionId = crypto.randomUUID();
+      const sessionUid = principal?.userId ?? 'preview_guest';
+      const isAdmin = Boolean(principal?.permissions.has('admin:access'));
       const playbackToken = signPlaybackSession({
-        uid: principal?.userId ?? 'preview_guest',
+        uid: sessionUid,
         targetType,
         targetId,
-        deviceId: deviceId || 'web',
+        deviceId,
         expiresAt,
+        sessionId,
       });
+
+      await dbQuery(
+        `INSERT INTO playback_sessions (
+           session_id, user_id, device_id, target_type, target_id,
+           is_free_preview, is_admin, expires_at
+         ) VALUES ($1, $2, $3, $4, $5, $6, $7, TO_TIMESTAMP($8 / 1000.0))`,
+        [sessionId, principal?.userId ?? null, deviceId, targetType, targetId, isFreePreview, isAdmin, expiresAt],
+      );
 
       const exoPlayerMedia: ExoPlayerMediaContract = {
         mediaId: targetId,
@@ -802,8 +862,8 @@ export function createApiV1Router(): Router {
         authorized: true,
         streamType: resolvedType,
         streamUrl: resolvedUrl,
-        signedVerifyUrl: `/api/v1/playback/verify-token?token=${encodeURIComponent(playbackToken)}`,
         playbackToken,
+        sessionId,
         expiresAt,
         licenseHolder,
         resumePositionSeconds,
@@ -816,11 +876,20 @@ export function createApiV1Router(): Router {
   });
 
   // Verifies HMAC-signed playbackToken for Web/Android/Edge clients
-  router.get('/playback/verify-token', (req, res) => {
-    const queryTok = typeof req.query.token === 'string' ? req.query.token.trim() : '';
+  router.get('/playback/verify-token', async (req, res) => {
+    res.setHeader('Cache-Control', 'private, no-store, max-age=0');
+    res.setHeader('Pragma', 'no-cache');
+    res.setHeader('Referrer-Policy', 'no-referrer');
+
+    // Never accept bearer credentials in a URL: query strings can be retained
+    // by access logs, browser history, analytics, and intermediary systems.
+    if (typeof req.query.token === 'string') {
+      res.status(400).json({ valid: false, error: 'PLAYBACK_TOKEN_MUST_USE_AUTHORIZATION_HEADER' });
+      return;
+    }
+
     const authHeader = typeof req.headers.authorization === 'string' ? req.headers.authorization : '';
-    const bearerTok = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
-    const token = queryTok || bearerTok;
+    const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
     if (!token) {
       res.status(401).json({ valid: false, error: 'MISSING_PLAYBACK_TOKEN' });
       return;
@@ -830,10 +899,95 @@ export function createApiV1Router(): Router {
       res.status(401).json({ valid: false, error: 'INVALID_OR_EXPIRED_PLAYBACK_TOKEN' });
       return;
     }
-    res.json({
-      valid: true,
-      ...verified,
-    });
+
+    try {
+      const sessionRes = await dbQuery<{
+        user_id: string | null;
+        device_id: string;
+        target_type: 'channel' | 'movie' | 'episode';
+        target_id: string;
+        is_free_preview: boolean;
+        is_admin: boolean;
+        expires_at: string;
+        revoked_at: string | null;
+      }>(
+        `SELECT user_id, device_id, target_type, target_id, is_free_preview, is_admin, expires_at, revoked_at
+         FROM playback_sessions
+         WHERE session_id = $1
+         LIMIT 1`,
+        [verified.sessionId],
+      );
+      const session = sessionRes.rows[0];
+      if (
+        !session ||
+        session.revoked_at ||
+        Date.parse(session.expires_at) <= Date.now() ||
+        session.device_id !== verified.deviceId ||
+        session.target_type !== verified.targetType ||
+        session.target_id !== verified.targetId ||
+        (session.user_id ?? 'preview_guest') !== verified.uid
+      ) {
+        res.status(401).json({ valid: false, error: 'PLAYBACK_SESSION_REVOKED_OR_EXPIRED' });
+        return;
+      }
+
+      if (session.user_id && !session.is_free_preview && !session.is_admin) {
+        const summary = await getActiveSubscriptionSummary(session.user_id);
+        if (summary.subscriptionStatus !== 'active') {
+          await dbQuery(
+            'UPDATE playback_sessions SET revoked_at = NOW() WHERE session_id = $1 AND revoked_at IS NULL',
+            [verified.sessionId],
+          );
+          res.status(403).json({ valid: false, error: 'SUBSCRIPTION_REQUIRED' });
+          return;
+        }
+        const deviceRes = await dbQuery<{ exists: boolean }>(
+          'SELECT EXISTS(SELECT 1 FROM user_devices WHERE user_id = $1 AND device_id = $2) AS exists',
+          [session.user_id, session.device_id],
+        );
+        if (!deviceRes.rows[0]?.exists) {
+          await dbQuery(
+            'UPDATE playback_sessions SET revoked_at = NOW() WHERE session_id = $1 AND revoked_at IS NULL',
+            [verified.sessionId],
+          );
+          res.status(403).json({ valid: false, error: 'DEVICE_NOT_REGISTERED' });
+          return;
+        }
+      }
+
+      await dbQuery(
+        'UPDATE playback_sessions SET last_verified_at = NOW() WHERE session_id = $1 AND revoked_at IS NULL',
+        [verified.sessionId],
+      );
+      res.json({
+        valid: true,
+        ...verified,
+      });
+    } catch (err) {
+      console.error('Playback token verification failed:', err);
+      res.status(503).json({ valid: false, error: 'PLAYBACK_SESSION_CHECK_UNAVAILABLE' });
+    }
+  });
+
+  router.post('/playback/revoke', async (req, res) => {
+    res.setHeader('Cache-Control', 'private, no-store, max-age=0');
+    const authHeader = typeof req.headers.authorization === 'string' ? req.headers.authorization : '';
+    const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    const verified = verifyPlaybackToken(token);
+    if (!verified) {
+      res.status(401).json({ revoked: false, error: 'INVALID_OR_EXPIRED_PLAYBACK_TOKEN' });
+      return;
+    }
+    try {
+      const result = await dbQuery(
+        'UPDATE playback_sessions SET revoked_at = NOW() WHERE session_id = $1 AND revoked_at IS NULL',
+        [verified.sessionId],
+      );
+      res.json({ revoked: result.rowCount > 0 });
+    } catch (err) {
+      console.error('Playback session revocation failed:', err);
+      res.status(503).json({ revoked: false, error: 'PLAYBACK_SESSION_REVOCATION_UNAVAILABLE' });
+    }
   });
 
   const { subRouter, paymentRouter } = createSubscriptionAndPaymentRouters();

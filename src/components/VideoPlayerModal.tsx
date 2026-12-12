@@ -18,7 +18,7 @@ import {
   X,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
-import { apiFetch } from '../lib/apiClient';
+import { apiFetch, apiUrl } from '../lib/apiClient';
 import {
   buildUnifiedMediaDescriptor,
   checkBrowserStreamCapability,
@@ -164,7 +164,7 @@ export function VideoPlayerModal({
   useEffect(() => {
     let active = true;
     if (selection.type === 'title' && selection.title.kind === 'series') {
-      void fetch(`/api/v1/titles/${encodeURIComponent(selection.title.id)}/episodes`)
+      void apiFetch(`/api/v1/titles/${encodeURIComponent(selection.title.id)}/episodes`)
         .then(async (res) => {
           if (!res.ok) return [];
           const payload = (await res.json()) as { episodes?: Episode[] };
@@ -385,7 +385,36 @@ export function VideoPlayerModal({
 
     if (descriptor.streamType === 'hls') {
       if (Hls.isSupported()) {
-        const hls = new Hls({ enableWorker: true });
+        const playbackAuthorization = `Bearer ${descriptor.playbackToken}`;
+        const apiOrigin = new URL(apiUrl('/api/v1/health'), window.location.href).origin;
+        const isApiGatewayRequest = (rawUrl: string): boolean => {
+          try {
+            return new URL(rawUrl, window.location.href).origin === apiOrigin;
+          } catch {
+            return false;
+          }
+        };
+
+        const hls = new Hls({
+          enableWorker: true,
+          // The gateway must rewrite every playlist resource to its own API origin.
+          // Never forward a bearer credential to an external media/CDN origin.
+          xhrSetup: (xhr, url) => {
+            if (isApiGatewayRequest(url)) {
+              // setRequestHeader requires an opened XHR; hls.js will reuse it
+              // and therefore will not call open() a second time.
+              if (xhr.readyState === 0) xhr.open('GET', url, true);
+              xhr.setRequestHeader('Authorization', playbackAuthorization);
+            }
+          },
+          fetchSetup: (context, initParams) => {
+            const headers = new Headers(initParams.headers);
+            if (isApiGatewayRequest(context.url)) {
+              headers.set('Authorization', playbackAuthorization);
+            }
+            return new Request(context.url, { ...initParams, headers });
+          },
+        });
         hlsRef.current = hls;
         hls.loadSource(descriptor.streamUrl);
         hls.attachMedia(videoEl);
@@ -438,6 +467,14 @@ export function VideoPlayerModal({
           setStreamError('HLS_FATAL_ERROR');
         });
       } else if (videoEl.canPlayType('application/vnd.apple.mpegurl')) {
+        const apiOrigin = new URL(apiUrl('/api/v1/health'), window.location.href).origin;
+        const mediaOrigin = new URL(descriptor.streamUrl, window.location.href).origin;
+        if (mediaOrigin === apiOrigin) {
+          // Native HLS cannot attach our Bearer header to manifest/segment requests.
+          // Keep protected gateway playback closed until a secure cookie transport exists.
+          setStreamError('NATIVE_HLS_AUTH_HEADERS_UNSUPPORTED');
+          return;
+        }
         videoEl.src = descriptor.streamUrl;
         videoEl.addEventListener('loadedmetadata', applyResumePoint, { once: true });
         void videoEl.play().catch(() => {});
@@ -445,6 +482,21 @@ export function VideoPlayerModal({
     } else {
       const player = dashjs.MediaPlayer().create();
       dashRef.current = player;
+      const playbackAuthorization = `Bearer ${descriptor.playbackToken}`;
+      const apiOrigin = new URL(apiUrl('/api/v1/health'), window.location.href).origin;
+      player.addRequestInterceptor((request) => {
+        try {
+          if (new URL(request.url, window.location.href).origin === apiOrigin) {
+            request.headers = {
+              ...(request.headers ?? {}),
+              Authorization: playbackAuthorization,
+            };
+          }
+        } catch {
+          // Invalid request URLs receive no authorization header.
+        }
+        return Promise.resolve(request);
+      });
       player.initialize(videoEl, descriptor.streamUrl, true);
 
       player.on(dashjs.MediaPlayer.events.STREAM_INITIALIZED, () => {
@@ -784,36 +836,44 @@ export function VideoPlayerModal({
               <div className="w-12 h-12 rounded-full bg-[#E5A93B]/15 border border-[#E5A93B]/40 flex items-center justify-center mx-auto">
                 <Lock className="w-5 h-5 text-[#E5A93B]" aria-hidden="true" />
               </div>
-              <h3 className="text-lg font-bold text-[#F4F5F7]">{t.player.gateTitle}</h3>
+              <h3 className="text-lg font-bold text-[#F4F5F7]">
+                {gateReason === 'SECURE_PLAYBACK_DELIVERY_NOT_CONFIGURED'
+                  ? t.player.playbackUnavailableTitle
+                  : t.player.gateTitle}
+              </h3>
               <p className="text-sm text-[#9AA2B1] leading-relaxed">
-                {gateReason === 'AUTH_REQUIRED'
-                  ? t.player.gateSignedOut
-                  : gateReason === 'DEVICE_LIMIT_REACHED'
-                    ? t.player.deviceLimitReached
-                    : t.player.gateNeedPlan}
+                {gateReason === 'SECURE_PLAYBACK_DELIVERY_NOT_CONFIGURED'
+                  ? t.player.playbackUnavailable
+                  : gateReason === 'AUTH_REQUIRED'
+                    ? t.player.gateSignedOut
+                    : gateReason === 'DEVICE_LIMIT_REACHED'
+                      ? t.player.deviceLimitReached
+                      : t.player.gateNeedPlan}
               </p>
-              <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
-                {!user ? (
-                  <button
-                    type="button"
-                    onClick={() => void signIn()}
-                    className="min-h-[42px] px-5 py-2.5 bg-[#E5A93B] text-[#07080A] text-sm font-bold rounded-lg hover:bg-[#F0B94E] cursor-pointer"
-                  >
-                    {t.actions.signIn}
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onClose();
-                      onGoPlans();
-                    }}
-                    className="min-h-[42px] px-5 py-2.5 bg-[#E5A93B] text-[#07080A] text-sm font-bold rounded-lg hover:bg-[#F0B94E] cursor-pointer"
-                  >
-                    {t.player.gateGoPlans}
-                  </button>
-                )}
-              </div>
+              {gateReason !== 'SECURE_PLAYBACK_DELIVERY_NOT_CONFIGURED' && (
+                <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
+                  {!user ? (
+                    <button
+                      type="button"
+                      onClick={() => void signIn()}
+                      className="min-h-[42px] px-5 py-2.5 bg-[#E5A93B] text-[#07080A] text-sm font-bold rounded-lg hover:bg-[#F0B94E] cursor-pointer"
+                    >
+                      {t.actions.signIn}
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onClose();
+                        onGoPlans();
+                      }}
+                      className="min-h-[42px] px-5 py-2.5 bg-[#E5A93B] text-[#07080A] text-sm font-bold rounded-lg hover:bg-[#F0B94E] cursor-pointer"
+                    >
+                      {t.player.gateGoPlans}
+                    </button>
+                  )}
+                </div>
+              )}
             </div>
           )}
 
