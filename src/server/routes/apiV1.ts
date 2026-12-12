@@ -66,6 +66,28 @@ function buildChannelEpgSchedule(rows: EpgRow[], nowMs = Date.now()): EpgProgram
 
 const PREVIEW_UI_ORIGIN = 'https://streamx-ui-preview.onrender.com';
 
+function shouldEnforceContentRights(): boolean {
+  return process.env.NODE_ENV === 'production' || process.env.STREAMX_ENFORCE_CONTENT_RIGHTS === 'true';
+}
+
+function resolvePlaybackTerritory(headers: Record<string, unknown>): string | null {
+  if (process.env.STREAMX_TRUST_CF_IP_COUNTRY === 'true') {
+    const header = headers['cf-ipcountry'];
+    const country = typeof header === 'string' ? header.trim().toUpperCase() : '';
+    if (/^[A-Z]{2}$/.test(country) && country !== 'XX') return country;
+    return null;
+  }
+  const configured = process.env.STREAMX_DEFAULT_TERRITORY_CODE?.trim().toUpperCase() || '';
+  return /^[A-Z]{2}$/.test(configured) ? configured : null;
+}
+
+function toRightsPlatform(platform: string): 'web' | 'android' | 'android_tv' | 'ios' | null {
+  if (platform === 'desktop') return 'web';
+  if (platform === 'web' || platform === 'android' || platform === 'android_tv' || platform === 'ios') return platform;
+  return null;
+}
+
+
 export function isPreviewUnproxiedPlaybackEnabled(): boolean {
   if (process.env.STREAMX_ENABLE_PREVIEW_UNPROXIED_PLAYBACK !== 'true') return false;
   try {
@@ -832,6 +854,46 @@ export function createApiV1Router(): Router {
     }
 
     try {
+      const principal = await resolvePrincipalFromHeader(req.headers.authorization);
+      let playbackPlatform: 'web' | 'android' | 'android_tv' | 'ios' | null = null;
+      if (shouldEnforceContentRights()) {
+        if (!principal) {
+          res.status(401).json({ error: 'AUTH_REQUIRED_FOR_CONTENT_RIGHTS_CHECK' });
+          return;
+        }
+        const territoryCode = resolvePlaybackTerritory(req.headers as Record<string, unknown>);
+        if (!territoryCode) {
+          res.status(503).json({ error: 'PLAYBACK_TERRITORY_NOT_CONFIGURED' });
+          return;
+        }
+        const deviceResult = await dbQuery<{ platform: string }>(
+          'SELECT platform FROM user_devices WHERE user_id=$1 AND device_id=$2 LIMIT 1',
+          [principal.userId,deviceId],
+        );
+        playbackPlatform = deviceResult.rows[0] ? toRightsPlatform(deviceResult.rows[0].platform) : null;
+        if (!playbackPlatform) {
+          res.status(403).json({ error: 'DEVICE_NOT_REGISTERED_FOR_CONTENT_RIGHTS' });
+          return;
+        }
+        const requiredRight = targetType === 'channel' ? 'allows_live_streaming' : 'allows_subscription_streaming';
+        const rightsResult = await dbQuery<{ allowed: boolean }>(
+          `SELECT EXISTS (
+             SELECT 1 FROM content_rights
+             WHERE target_type=$1 AND target_id=$2 AND territory_code=$3
+               AND rights_status='active'
+               AND (valid_from IS NULL OR valid_from <= NOW())
+               AND (valid_until IS NULL OR valid_until > NOW())
+               AND $4 = ANY(allowed_platforms)
+               AND CASE WHEN $5='allows_live_streaming' THEN allows_live_streaming ELSE allows_subscription_streaming END = TRUE
+           ) AS allowed`,
+          [targetType,targetId,territoryCode,playbackPlatform,requiredRight],
+        );
+        if (!rightsResult.rows[0]?.allowed) {
+          res.status(403).json({ error: 'CONTENT_RIGHTS_NOT_ACTIVE_FOR_TERRITORY_OR_PLATFORM' });
+          return;
+        }
+      }
+
       const sourceRes = await dbQuery<{
         stream_type: 'hls' | 'dash';
         stream_url: string;
@@ -854,8 +916,6 @@ export function createApiV1Router(): Router {
         res.status(404).json({ error: 'MEDIA_SOURCE_NOT_FOUND' });
         return;
       }
-
-      const principal = await resolvePrincipalFromHeader(req.headers.authorization);
 
       if (!isFreePreview) {
         if (!principal) {
