@@ -14,6 +14,7 @@ const AdminDemoConsole = lazy(() => import('./components/AdminDemoConsole').then
 const CatalogBrowser = lazy(() => import('./components/CatalogBrowser').then((module) => ({ default: module.CatalogBrowser })));
 const TitleDetailView = lazy(() => import('./components/TitleDetailView').then((module) => ({ default: module.TitleDetailView })));
 const VideoPlayerModal = lazy(() => import('./components/VideoPlayerModal').then((module) => ({ default: module.VideoPlayerModal })));
+const SportsCentre = lazy(() => import('./components/SportsCentre').then((module) => ({ default: module.SportsCentre })));
 
 function RouteFallback() {
   return (
@@ -141,6 +142,8 @@ function StreamXWorkspace() {
             onPlay={setPlayerSelection}
             onSelectTitle={(nextTitle) => setSelectedTitleDetail(nextTitle)}
           />
+        ) : section === 'sports' ? (
+          <SportsCentre />
         ) : (
           <CatalogBrowser
             section={section}
