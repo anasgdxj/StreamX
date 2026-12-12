@@ -10,6 +10,7 @@ import { createAccountRouter } from './accountRoutes.ts';
 import { createAdminRouter } from './adminRoutes.ts';
 import { createAuthRouter, getActiveSubscriptionSummary } from './authRoutes.ts';
 import { createSubscriptionAndPaymentRouters } from './subscriptionRoutes.ts';
+import { createSupplyAdminRouter } from './supplyAdminRoutes.ts';
 
 const playbackAuthorizeSchema = z.object({
   targetType: z.enum(['channel', 'movie', 'episode']),
@@ -996,6 +997,7 @@ export function createApiV1Router(): Router {
   router.use('/subscriptions', subRouter);
   router.use('/payments', paymentRouter);
   router.use('/admin', createAdminRouter());
+  router.use('/admin/supply', createSupplyAdminRouter());
 
   return router;
 }
