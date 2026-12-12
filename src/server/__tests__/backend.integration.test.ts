@@ -1128,6 +1128,9 @@ test('Production playback stays closed by default and allows subscription-free a
   ] as const;
   const previous = new Map(keys.map((key) => [key, process.env[key]]));
   try {
+    const admin = await registerAndLogin('preview-admin@streamx.test', 'PreviewAdmin!2026', 'Preview Admin');
+    await dbQuery("UPDATE users SET role_id = 'role_super_admin' WHERE id = $1", [admin.userId]);
+
     process.env.NODE_ENV = 'production';
     delete process.env.STREAMX_ENABLE_PREVIEW_UNPROXIED_PLAYBACK;
 
@@ -1147,9 +1150,6 @@ test('Production playback stays closed by default and allows subscription-free a
     process.env.APP_URL = 'https://streamx-ui-preview.onrender.com';
     process.env.CORS_ORIGINS = 'https://streamx-ui-preview.onrender.com';
     process.env.STREAMX_ENABLE_PREVIEW_UNPROXIED_PLAYBACK = 'true';
-
-    const admin = await registerAndLogin('preview-admin@streamx.test', 'PreviewAdmin!2026', 'Preview Admin');
-    await dbQuery("UPDATE users SET role_id = 'role_super_admin' WHERE id = $1", [admin.userId]);
 
     const adminPlay = await api('POST', '/api/v1/playback/authorize', {
       token: admin.token,
