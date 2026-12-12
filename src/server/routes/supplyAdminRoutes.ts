@@ -3,6 +3,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { dbQuery, withDbTransaction } from '../../db/database.ts';
 import { requireAuth, requirePermission } from '../middleware/authRbac.ts';
+import { syncSportmonksFixtures } from '../services/sportmonksService.ts';
 
 const providerSchema = z.object({
   slug: z.string().trim().toLowerCase().regex(/^[a-z0-9][a-z0-9-]{1,62}$/),
@@ -65,10 +66,8 @@ export function createSupplyAdminRouter(): Router {
       return;
     }
     const d = parsed.data;
-    if (d.credentialEnvVar && !process.env[d.credentialEnvVar]?.trim()) {
-      res.status(409).json({ error: 'PROVIDER_CREDENTIAL_NOT_CONFIGURED', requiredEnvVar: d.credentialEnvVar });
-      return;
-    }
+    const credentialEnvVar = d.credentialEnvVar || (d.slug === 'sportmonks' ? 'SPORTMONKS_TOKEN' : '');
+    const credentialConfigured = Boolean(credentialEnvVar && process.env[credentialEnvVar]?.trim());
     try {
       const id = `provider_${crypto.randomUUID()}`;
       await withDbTransaction(async (tx) => {
@@ -76,8 +75,8 @@ export function createSupplyAdminRouter(): Router {
           `INSERT INTO content_providers
            (id, slug, display_name, provider_type, status, credential_env_var, documentation_url, territory_codes, capabilities)
            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb)`,
-          [id, d.slug, d.displayName, d.providerType, d.credentialEnvVar ? 'configured' : 'planned',
-            d.credentialEnvVar, d.documentationUrl, d.territoryCodes, JSON.stringify(d.capabilities)],
+          [id, d.slug, d.displayName, d.providerType, credentialConfigured ? 'configured' : 'planned',
+            credentialEnvVar, d.documentationUrl, d.territoryCodes, JSON.stringify(d.capabilities)],
         );
         await tx.query(
           `INSERT INTO admin_audit_logs (id, actor_user_id, actor_email, actor_role, action, target_type, target_id, details, ip_address)
@@ -86,7 +85,7 @@ export function createSupplyAdminRouter(): Router {
             'CREATE_CONTENT_PROVIDER', 'content_provider', id, `slug=${d.slug} type=${d.providerType}`, (req.ip || '').slice(0,64)],
         );
       });
-      res.status(201).json({ ok: true, provider: { id, slug: d.slug, status: d.credentialEnvVar ? 'configured' : 'planned' } });
+      res.status(201).json({ ok: true, provider: { id, slug: d.slug, status: credentialConfigured ? 'configured' : 'planned', credentialConfigured } });
     } catch (error) {
       if ((error as { code?: string }).code === '23505') {
         res.status(409).json({ error: 'CONTENT_PROVIDER_SLUG_EXISTS' });
@@ -216,6 +215,85 @@ export function createSupplyAdminRouter(): Router {
     } catch (error) {
       console.error('Approve content rights failed:', error);
       res.status(500).json({ error: 'CONTENT_RIGHTS_APPROVAL_FAILED' });
+    }
+  });
+
+  router.post('/sports/sync', requirePermission('catalog:write'), async (req, res) => {
+    const parsed = z.object({
+      startDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+      endDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+    }).safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'INVALID_SPORTS_SYNC_RANGE', maximumDays: 31 });
+      return;
+    }
+    const startMs = Date.parse(`${parsed.data.startDate}T00:00:00Z`);
+    const endMs = Date.parse(`${parsed.data.endDate}T00:00:00Z`);
+    const rangeDays = (endMs - startMs) / 86_400_000;
+    if (!Number.isFinite(rangeDays) || rangeDays < 0 || rangeDays > 31) {
+      res.status(400).json({ error: 'SYNC_RANGE_MUST_BE_WITHIN_31_DAYS', maximumDays: 31 });
+      return;
+    }
+    try {
+      const providerResult = await dbQuery<{ id: string; status: string; credential_env_var: string }>(
+        `SELECT id,status,credential_env_var FROM content_providers
+         WHERE slug='sportmonks' AND provider_type IN ('sports_data','hybrid') LIMIT 1`,
+      );
+      const provider = providerResult.rows[0];
+      if (!provider) {
+        res.status(409).json({ error: 'SPORTMONKS_PROVIDER_NOT_REGISTERED' });
+        return;
+      }
+      if (provider.status === 'paused' || provider.status === 'disabled') {
+        res.status(409).json({ error: 'SPORTMONKS_PROVIDER_DISABLED' });
+        return;
+      }
+      const credentialEnvVar = provider.credential_env_var || 'SPORTMONKS_TOKEN';
+      const token = process.env[credentialEnvVar]?.trim() || '';
+      if (!token) {
+        res.status(409).json({ error: 'SPORTMONKS_CREDENTIAL_MISSING', requiredEnvVar: credentialEnvVar });
+        return;
+      }
+      const runId = `sync_${crypto.randomUUID()}`;
+      await dbQuery(
+        `INSERT INTO provider_sync_runs (id,provider_id,sync_kind,status) VALUES ($1,$2,'sports_fixtures','running')`,
+        [runId,provider.id],
+      );
+      try {
+        const result = await syncSportmonksFixtures({
+          providerId: provider.id, token,
+          startDate: parsed.data.startDate, endDate: parsed.data.endDate,
+        });
+        await withDbTransaction(async (tx) => {
+          await tx.query(
+            `UPDATE provider_sync_runs SET status='succeeded',finished_at=NOW(),records_seen=$1,
+             records_created=$2,records_updated=$3,records_skipped=$4 WHERE id=$5`,
+            [result.recordsSeen,result.recordsCreated,result.recordsUpdated,result.recordsSkipped,runId],
+          );
+          await tx.query(
+            `UPDATE content_providers SET last_synced_at=NOW(),last_sync_status='success',last_sync_error_code='',
+             status='active',updated_at=NOW() WHERE id=$1`, [provider.id],
+          );
+        });
+        res.json({ ok: true, runId, provider: 'sportmonks', ...result, videoBroadcastRightsGranted: false });
+      } catch (syncError) {
+        const errorCode = syncError instanceof Error && /^[A-Z0-9_]{3,80}$/.test(syncError.message)
+          ? syncError.message : 'SPORTMONKS_SYNC_FAILED';
+        await withDbTransaction(async (tx) => {
+          await tx.query(
+            `UPDATE provider_sync_runs SET status='failed',finished_at=NOW(),error_code=$1,
+             error_summary='Sports data provider synchronization failed' WHERE id=$2`, [errorCode,runId],
+          );
+          await tx.query(
+            `UPDATE content_providers SET last_sync_status='failed',last_sync_error_code=$1,updated_at=NOW() WHERE id=$2`,
+            [errorCode,provider.id],
+          );
+        });
+        res.status(502).json({ error: errorCode, runId });
+      }
+    } catch (error) {
+      console.error('Sports provider sync setup failed:', error);
+      res.status(503).json({ error: 'SPORTS_SYNC_UNAVAILABLE' });
     }
   });
 
