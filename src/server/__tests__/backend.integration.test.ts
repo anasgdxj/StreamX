@@ -1190,6 +1190,7 @@ test('Production playback authorization fails closed before exposing any upstrea
 test('Content supply admin APIs keep provider secrets server-side and require evidence before rights activation', async () => {
   const previousOwner = process.env.STREAMX_SUPER_ADMIN_EMAIL;
   const previousProviderKey = process.env.STREAMX_TEST_PROVIDER_KEY;
+  const previousFetch = globalThis.fetch;
   process.env.STREAMX_SUPER_ADMIN_EMAIL = 'supply-owner@streamx.test';
   delete process.env.STREAMX_TEST_PROVIDER_KEY;
   try {
@@ -1198,23 +1199,73 @@ test('Content supply admin APIs keep provider secrets server-side and require ev
     const forbidden = await api('GET', '/api/v1/admin/supply/providers');
     assert.equal(forbidden.status, 401);
 
+    const invalidSyncRange = await api('POST', '/api/v1/admin/supply/sports/sync', {
+      token: owner.token, body: { startDate: '2026-12-12', endDate: '2027-02-20' },
+    });
+    assert.equal(invalidSyncRange.status, 400);
+    const missingSportsProvider = await api('POST', '/api/v1/admin/supply/sports/sync', {
+      token: owner.token, body: { startDate: '2026-12-12', endDate: '2026-12-12' },
+    });
+    assert.equal(missingSportsProvider.status, 409);
+    assert.equal(missingSportsProvider.json.error, 'SPORTMONKS_PROVIDER_NOT_REGISTERED');
+
     const missingSecret = await api('POST', '/api/v1/admin/supply/providers', {
       token: owner.token,
       body: {
-        slug: 'sportsmonks-test', displayName: 'Sports Data Test', providerType: 'sports_data',
+        slug: 'sportmonks', displayName: 'Sportmonks Football', providerType: 'sports_data',
         credentialEnvVar: 'STREAMX_TEST_PROVIDER_KEY', territoryCodes: ['TR'], capabilities: { fixtures: true },
       },
     });
-    assert.equal(missingSecret.status, 409);
-    assert.equal(missingSecret.json.error, 'PROVIDER_CREDENTIAL_NOT_CONFIGURED');
+    assert.equal(missingSecret.status, 201);
+    assert.equal((missingSecret.json.provider as Record<string, unknown>).status, 'planned');
 
-    process.env.STREAMX_TEST_PROVIDER_KEY = 'test-secret-value';
-    const created = await api('POST', '/api/v1/admin/supply/providers', {
-      token: owner.token,
-      body: { slug: 'sportsmonks-test', displayName: 'Sports Data Test', providerType: 'sports_data', credentialEnvVar: 'STREAMX_TEST_PROVIDER_KEY', territoryCodes: ['TR'] },
+    const providerId = String((missingSecret.json.provider as Record<string, unknown>).id);
+
+    const syncWithoutSecret = await api('POST', '/api/v1/admin/supply/sports/sync', {
+      token: owner.token, body: { startDate: '2026-12-12', endDate: '2026-12-12' },
     });
-    assert.equal(created.status, 201);
-    const providerId = String((created.json.provider as Record<string, unknown>).id);
+    assert.equal(syncWithoutSecret.status, 409);
+    assert.equal(syncWithoutSecret.json.error, 'SPORTMONKS_CREDENTIAL_MISSING');
+    process.env.STREAMX_TEST_PROVIDER_KEY = 'test-secret-value';
+    globalThis.fetch = (async (input, init) => {
+      const requestUrl = new URL(String(input));
+      if (requestUrl.hostname === '127.0.0.1' || requestUrl.hostname === 'localhost') return previousFetch(input, init);
+      assert.equal(requestUrl.hostname, 'api.sportmonks.com');
+      assert.equal(new Headers(init?.headers).get('authorization'), 'test-secret-value');
+      return new Response(JSON.stringify({
+        data: [{
+          id: 880001, starting_at: '2026-12-12T18:00:00.000Z', timezone: 'UTC',
+          league: { id: 880, name: 'Test League', type: 'league' },
+          state: { state: 'FT', name: 'Full Time' },
+          participants: [
+            { id: 881, name: 'Home Test FC', short_code: 'HTF', meta: { location: 'home' } },
+            { id: 882, name: 'Away Test FC', short_code: 'ATF', meta: { location: 'away' } },
+          ],
+          scores: [
+            { description: 'CURRENT', score: { goals: 2, participant: 'home' } },
+            { description: 'CURRENT', score: { goals: 1, participant: 'away' } },
+          ],
+          events: [{ id: 883, minute: 74, participant_id: 881, type: { name: 'Goal' }, player: { name: 'Test Player' } }],
+        }],
+        pagination: { has_more: false },
+      }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }) as typeof fetch;
+    const synced = await api('POST', '/api/v1/admin/supply/sports/sync', {
+      token: owner.token, body: { startDate: '2026-12-12', endDate: '2026-12-12' },
+    });
+    assert.equal(synced.status, 200);
+    assert.equal(synced.json.recordsCreated, 1);
+    assert.equal(synced.json.videoBroadcastRightsGranted, false);
+    const importedFixture = await dbQuery<{ status: string; home_score: number; away_score: number }>(
+      "SELECT status,home_score,away_score FROM sports_fixtures WHERE external_id='880001'",
+    );
+    assert.equal(importedFixture.rows[0].status, 'finished');
+    assert.equal(importedFixture.rows[0].home_score, 2);
+    assert.equal(importedFixture.rows[0].away_score, 1);
+    const importedEvent = await dbQuery<{ event_type: string }>(
+      "SELECT event_type FROM sports_fixture_events WHERE external_id='883'",
+    );
+    assert.equal(importedEvent.rows[0].event_type, 'Goal');
 
     const rights = await api('POST', '/api/v1/admin/supply/rights', {
       token: owner.token,
@@ -1254,5 +1305,6 @@ test('Content supply admin APIs keep provider secrets server-side and require ev
     else process.env.STREAMX_SUPER_ADMIN_EMAIL = previousOwner;
     if (previousProviderKey === undefined) delete process.env.STREAMX_TEST_PROVIDER_KEY;
     else process.env.STREAMX_TEST_PROVIDER_KEY = previousProviderKey;
+    globalThis.fetch = previousFetch;
   }
 });
