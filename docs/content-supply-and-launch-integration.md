@@ -24,6 +24,8 @@ Alternative: API-FOOTBALL. Its official documentation exposes fixtures, standing
 
 Credential variable after account selection: `SPORTMONKS_TOKEN` or `API_FOOTBALL_KEY` (server-side only). Do not configure both until there is a real failover requirement.
 
+The first adapter is implemented at `src/server/services/sportmonksService.ts`. The admin sync action is `POST /api/v1/admin/supply/sports/sync` with `{ startDate, endDate }` (maximum 31 days). It pages through Sportmonks fixtures, upserts competitions/teams/fixtures/events, and records provider sync outcomes. Register the provider with slug `sportmonks`; the default secret name is `SPORTMONKS_TOKEN`, or an explicit server environment variable can be assigned during registration. The API token is sent in the Authorization header and never returned to the browser or logged.
+
 Important: a sports-data API provides match information, not live television rights. Scores, lineups, fixtures, and match events can be displayed under the data provider's contract; video requires a separate broadcaster/distributor agreement.
 
 ### 3. Film, series, and live-channel video rights
