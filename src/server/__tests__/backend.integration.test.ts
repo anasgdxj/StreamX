@@ -1190,9 +1190,11 @@ test('Production playback authorization fails closed before exposing any upstrea
 test('Content supply admin APIs keep provider secrets server-side and require evidence before rights activation', async () => {
   const previousOwner = process.env.STREAMX_SUPER_ADMIN_EMAIL;
   const previousProviderKey = process.env.STREAMX_TEST_PROVIDER_KEY;
+  const previousSportmonksToken = process.env.SPORTMONKS_TOKEN;
   const previousFetch = globalThis.fetch;
   process.env.STREAMX_SUPER_ADMIN_EMAIL = 'supply-owner@streamx.test';
   delete process.env.STREAMX_TEST_PROVIDER_KEY;
+  delete process.env.SPORTMONKS_TOKEN;
   try {
     const owner = await registerAndLogin('supply-owner@streamx.test');
     await dbQuery("UPDATE users SET role_id = 'role_super_admin' WHERE id = $1", [owner.userId]);
@@ -1207,23 +1209,26 @@ test('Content supply admin APIs keep provider secrets server-side and require ev
       token: owner.token, body: { startDate: '2026-99-99', endDate: '2026-99-99' },
     });
     assert.equal(impossibleSyncDate.status, 400);
-    const missingSportsProvider = await api('POST', '/api/v1/admin/supply/sports/sync', {
+    const syncBeforeCredential = await api('POST', '/api/v1/admin/supply/sports/sync', {
       token: owner.token, body: { startDate: '2026-12-12', endDate: '2026-12-12' },
     });
-    assert.equal(missingSportsProvider.status, 409);
-    assert.equal(missingSportsProvider.json.error, 'SPORTMONKS_PROVIDER_NOT_REGISTERED');
+    assert.equal(syncBeforeCredential.status, 409);
+    assert.equal(syncBeforeCredential.json.error, 'SPORTMONKS_CREDENTIAL_MISSING');
 
     const missingSecret = await api('POST', '/api/v1/admin/supply/providers', {
       token: owner.token,
       body: {
-        slug: 'sportmonks', displayName: 'Sportmonks Football', providerType: 'sports_data',
+        slug: 'test-sports-provider', displayName: 'Test Sports Provider', providerType: 'sports_data',
         credentialEnvVar: 'STREAMX_TEST_PROVIDER_KEY', territoryCodes: ['TR'], capabilities: { fixtures: true },
       },
     });
     assert.equal(missingSecret.status, 201);
     assert.equal((missingSecret.json.provider as Record<string, unknown>).status, 'planned');
 
-    const providerId = String((missingSecret.json.provider as Record<string, unknown>).id);
+    const testProviderId = String((missingSecret.json.provider as Record<string, unknown>).id);
+    const seededProvider = await dbQuery<{ id: string }>("SELECT id FROM content_providers WHERE slug='sportmonks'");
+    assert.equal(seededProvider.rows.length, 1);
+    const providerId = seededProvider.rows[0].id;
 
     const syncWithoutSecret = await api('POST', '/api/v1/admin/supply/sports/sync', {
       token: owner.token, body: { startDate: '2026-12-12', endDate: '2026-12-12' },
@@ -1231,25 +1236,31 @@ test('Content supply admin APIs keep provider secrets server-side and require ev
     assert.equal(syncWithoutSecret.status, 409);
     assert.equal(syncWithoutSecret.json.error, 'SPORTMONKS_CREDENTIAL_MISSING');
     process.env.STREAMX_TEST_PROVIDER_KEY = 'test-secret-value';
+    process.env.SPORTMONKS_TOKEN = 'test-secret-value';
+    const validatedProvider = await api('POST', `/api/v1/admin/supply/providers/${testProviderId}/validate`, { token: owner.token });
+    assert.equal(validatedProvider.status, 200);
+    assert.equal(validatedProvider.json.credentialConfigured, true);
     globalThis.fetch = (async (input, init) => {
       const requestUrl = new URL(String(input));
       if (requestUrl.hostname === '127.0.0.1' || requestUrl.hostname === 'localhost') return previousFetch(input, init);
       assert.equal(requestUrl.hostname, 'api.sportmonks.com');
       assert.equal(new Headers(init?.headers).get('authorization'), 'test-secret-value');
+      const inplay = requestUrl.pathname.endsWith('/livescores/inplay');
       return new Response(JSON.stringify({
         data: [{
-          id: 880001, starting_at: '2026-12-12T18:00:00.000Z', timezone: 'UTC',
+          id: 880001, starting_at: '2026-12-12 18:00:00', starting_at_timestamp: 1797098400, timezone: 'UTC',
           league: { id: 880, name: 'Test League', type: 'league' },
-          state: { state: 'FT', name: 'Full Time' },
+          state: inplay ? { state: 'INPLAY_1ST_HALF', name: '1st Half' } : { state: 'FT', name: 'Full Time' },
+          minute: inplay ? 36 : 90,
           participants: [
             { id: 881, name: 'Home Test FC', short_code: 'HTF', meta: { location: 'home' } },
             { id: 882, name: 'Away Test FC', short_code: 'ATF', meta: { location: 'away' } },
           ],
           scores: [
-            { description: 'CURRENT', score: { goals: 2, participant: 'home' } },
-            { description: 'CURRENT', score: { goals: 1, participant: 'away' } },
+            { description: 'CURRENT', score: { goals: inplay ? 3 : 2, participant: 'home' } },
+            { description: 'CURRENT', score: { goals: inplay ? 2 : 1, participant: 'away' } },
           ],
-          events: [{ id: 883, minute: 74, participant_id: 881, type: { name: 'Goal' }, player: { name: 'Test Player' } }],
+          events: [{ id: 883, minute: inplay ? 36 : 74, participant_id: 881, type: { name: 'Goal' }, player_name: 'Test Player' }],
         }],
         pagination: { has_more: false },
       }), { status: 200, headers: { 'content-type': 'application/json' } });
@@ -1259,24 +1270,59 @@ test('Content supply admin APIs keep provider secrets server-side and require ev
     });
     assert.equal(synced.status, 200);
     assert.equal(synced.json.recordsCreated, 1);
+    assert.equal(synced.json.recordsUpdated, 1);
+    assert.equal((synced.json.liveScores as Record<string, unknown>).recordsUpdated, 1);
     assert.equal(synced.json.videoBroadcastRightsGranted, false);
     const importedFixture = await dbQuery<{ status: string; home_score: number; away_score: number }>(
       "SELECT status,home_score,away_score FROM sports_fixtures WHERE external_id='880001'",
     );
-    assert.equal(importedFixture.rows[0].status, 'finished');
-    assert.equal(importedFixture.rows[0].home_score, 2);
-    assert.equal(importedFixture.rows[0].away_score, 1);
+    assert.equal(importedFixture.rows[0].status, 'live');
+    assert.equal(importedFixture.rows[0].home_score, 3);
+    assert.equal(importedFixture.rows[0].away_score, 2);
+    const publicFixtures = await api('GET', '/api/v1/sports/fixtures?from=2026-12-11&to=2026-12-13');
+    assert.equal(publicFixtures.status, 200);
+    assert.equal(publicFixtures.json.videoStreamsIncluded, false);
+    assert.equal((publicFixtures.json.fixtures as Array<Record<string, unknown>>).length, 1);
+    assert.equal(JSON.stringify(publicFixtures.json).includes('streamUrl'), false);
     const importedEvent = await dbQuery<{ event_type: string }>(
       "SELECT event_type FROM sports_fixture_events WHERE external_id='883'",
     );
     assert.equal(importedEvent.rows[0].event_type, 'Goal');
+    const publicFixtureId = String(((publicFixtures.json.fixtures as Array<Record<string, unknown>>)[0]).id);
+    const publicFixtureDetails = await api('GET', `/api/v1/sports/fixtures/${publicFixtureId}`);
+    assert.equal(publicFixtureDetails.status, 200);
+    assert.equal(((publicFixtureDetails.json.fixture as Record<string, unknown>).events as Array<Record<string, unknown>>)[0].event_type, 'Goal');
+    assert.equal(publicFixtureDetails.json.videoBroadcastRightsGranted, false);
     const repeatedSync = await api('POST', '/api/v1/admin/supply/sports/sync', {
       token: owner.token, body: { startDate: '2026-12-12', endDate: '2026-12-12' },
     });
     assert.equal(repeatedSync.status, 200);
-    assert.equal(repeatedSync.json.recordsUpdated, 1);
+    assert.equal(repeatedSync.json.recordsUpdated, 2);
     const fixtureCount = await dbQuery<{ count: number }>("SELECT COUNT(*)::int AS count FROM sports_fixtures WHERE external_id='880001'");
     assert.equal(fixtureCount.rows[0].count, 1);
+    const syncRuns = await api('GET', '/api/v1/admin/supply/sports/sync-runs', { token: owner.token });
+    assert.equal(syncRuns.status, 200);
+    assert.equal((syncRuns.json.runs as Array<Record<string, unknown>>).length, 2);
+    assert.equal((syncRuns.json.runs as Array<Record<string, unknown>>)[0].provider_name, 'Sportmonks Football');
+
+    globalThis.fetch = (async (input, init) => {
+      const requestUrl = new URL(String(input));
+      if (requestUrl.hostname === '127.0.0.1' || requestUrl.hostname === 'localhost') return previousFetch(input, init);
+      if (requestUrl.pathname.endsWith('/livescores/inplay')) return new Response('forbidden', { status: 403 });
+      return new Response(JSON.stringify({ data: [], pagination: { has_more: false } }), {
+        status: 200, headers: { 'content-type': 'application/json' },
+      });
+    }) as typeof fetch;
+    const partialSync = await api('POST', '/api/v1/admin/supply/sports/sync', {
+      token: owner.token, body: { startDate: '2026-12-12', endDate: '2026-12-12' },
+    });
+    assert.equal(partialSync.status, 200);
+    assert.equal(partialSync.json.liveScoresWarning, 'SPORTMONKS_AUTH_FAILED');
+    const latestSync = await dbQuery<{ status: string; error_code: string }>(
+      'SELECT status,error_code FROM provider_sync_runs ORDER BY started_at DESC LIMIT 1',
+    );
+    assert.equal(latestSync.rows[0].status, 'partial');
+    assert.equal(latestSync.rows[0].error_code, 'SPORTMONKS_AUTH_FAILED');
 
     const rights = await api('POST', '/api/v1/admin/supply/rights', {
       token: owner.token,
@@ -1287,6 +1333,14 @@ test('Content supply admin APIs keep provider secrets server-side and require ev
     });
     assert.equal(rights.status, 201);
     const rightsId = String(rights.json.rightsId);
+
+    const contentManager = await registerAndLogin('supply-manager@streamx.test');
+    await dbQuery("UPDATE users SET role_id = 'role_content_manager' WHERE id = $1", [contentManager.userId]);
+    const managerApproval = await api('POST', `/api/v1/admin/supply/rights/${rightsId}/approve`, {
+      token: contentManager.token,
+      body: { contractReference: 'contract-TR-2026-01', evidenceUrl: 'https://rights.example.test/contracts/1' },
+    });
+    assert.equal(managerApproval.status, 403);
 
     const unsafeApproval = await api('POST', `/api/v1/admin/supply/rights/${rightsId}/approve`, {
       token: owner.token, body: { contractReference: 'contract-1' },
@@ -1303,8 +1357,11 @@ test('Content supply admin APIs keep provider secrets server-side and require ev
     const registry = await api('GET', '/api/v1/admin/supply/providers', { token: owner.token });
     assert.equal(registry.status, 200);
     assert.equal(JSON.stringify(registry.json).includes('STREAMX_TEST_PROVIDER_KEY'), false);
+    assert.equal(JSON.stringify(registry.json).includes('SPORTMONKS_TOKEN'), false);
     assert.equal(JSON.stringify(registry.json).includes('test-secret-value'), false);
-    assert.equal((registry.json.providers as Array<Record<string, unknown>>)[0].credential_configured, true);
+    const listedProviders = registry.json.providers as Array<Record<string, unknown>>;
+    assert.equal(listedProviders.find((provider) => provider.slug === 'sportmonks')?.credential_configured, true);
+    assert.equal(listedProviders.find((provider) => provider.slug === 'test-sports-provider')?.credential_configured, true);
     const rightsList = await api('GET', '/api/v1/admin/supply/rights', { token: owner.token });
     assert.equal(rightsList.status, 200);
     assert.equal((rightsList.json.rights as Array<Record<string, unknown>>)[0].rights_status, 'active');
@@ -1316,6 +1373,8 @@ test('Content supply admin APIs keep provider secrets server-side and require ev
     else process.env.STREAMX_SUPER_ADMIN_EMAIL = previousOwner;
     if (previousProviderKey === undefined) delete process.env.STREAMX_TEST_PROVIDER_KEY;
     else process.env.STREAMX_TEST_PROVIDER_KEY = previousProviderKey;
+    if (previousSportmonksToken === undefined) delete process.env.SPORTMONKS_TOKEN;
+    else process.env.SPORTMONKS_TOKEN = previousSportmonksToken;
     globalThis.fetch = previousFetch;
   }
 });
