@@ -1248,8 +1248,9 @@ test('Content supply admin APIs keep provider secrets server-side and require ev
       assert.equal(requestUrl.hostname, 'api.sportmonks.com');
       assert.equal(new Headers(init?.headers).get('authorization'), 'test-secret-value');
       const inplay = requestUrl.pathname.endsWith('/livescores/inplay');
+      const cursorPage = requestUrl.searchParams.get('cursor') === 'cursor-page-2';
       return new Response(JSON.stringify({
-        data: [{
+        data: cursorPage ? [] : [{
           id: 880001, starting_at: '2026-12-12 18:00:00', starting_at_timestamp: 1797098400, timezone: 'UTC',
           league: { id: 880, name: 'Test League', type: 'league' },
           state: inplay ? { state: 'INPLAY_1ST_HALF', name: '1st Half' } : { state: 'FT', name: 'Full Time' },
@@ -1264,7 +1265,7 @@ test('Content supply admin APIs keep provider secrets server-side and require ev
           ],
           events: [{ id: 883, minute: inplay ? 36 : 74, participant_id: 881, type: { name: 'Goal' }, player_name: 'Test Player' }],
         }],
-        pagination: { has_more: false },
+        pagination: { has_more: !cursorPage && !inplay, ...( !cursorPage && !inplay ? { next_cursor: 'cursor-page-2' } : {} ) },
       }), { status: 200, headers: { 'content-type': 'application/json' } });
     }) as typeof fetch;
     const synced = await api('POST', '/api/v1/admin/supply/sports/sync', {
@@ -1382,6 +1383,12 @@ test('Content supply admin APIs keep provider secrets server-side and require ev
     });
     assert.equal(missingTerritory.status, 503);
     assert.equal(missingTerritory.json.error, 'PLAYBACK_TERRITORY_NOT_CONFIGURED');
+    const catalogMissingTerritory = await api('GET', '/api/v1/catalog');
+    assert.equal(catalogMissingTerritory.status, 503);
+    assert.equal(catalogMissingTerritory.json.error, 'CONTENT_CATALOG_TERRITORY_NOT_CONFIGURED');
+    const epgMissingTerritory = await api('GET', '/api/v1/channels/epg');
+    assert.equal(epgMissingTerritory.status, 503);
+    assert.equal(epgMissingTerritory.json.error, 'CONTENT_CATALOG_TERRITORY_NOT_CONFIGURED');
 
     process.env.STREAMX_DEFAULT_TERRITORY_CODE = 'TR';
     const missingRights = await api('POST', '/api/v1/playback/authorize', {
@@ -1426,6 +1433,67 @@ test('Content supply admin APIs keep provider secrets server-side and require ev
     });
     assert.equal(allowedPlayback.status, 200);
     assert.equal(allowedPlayback.json.authorized, true);
+
+    const authorizedCatalog = await api('GET', '/api/v1/catalog');
+    assert.equal(authorizedCatalog.status, 200);
+    const licensedChannels = authorizedCatalog.json.channels as Array<Record<string, unknown>>;
+    const visibleTitles = authorizedCatalog.json.titles as Array<Record<string, unknown>>;
+    assert.deepEqual(licensedChannels.map((channel) => channel.id), ['ch_streamx_news_intl']);
+    assert.equal(visibleTitles.length, 0);
+
+    const publicEpg = await api('GET', '/api/v1/channels/epg');
+    assert.equal(publicEpg.status, 200);
+    assert.deepEqual(Object.keys(publicEpg.json.channels as Record<string, unknown>), ['ch_streamx_news_intl']);
+
+    const unlicensedSeries = await dbQuery<{ id: string }>('SELECT id FROM series ORDER BY id LIMIT 1');
+    assert.ok(unlicensedSeries.rows[0]?.id);
+    const hiddenSeriesDetails = await api('GET', `/api/v1/titles/${unlicensedSeries.rows[0].id}`);
+    assert.equal(hiddenSeriesDetails.status, 404);
+    const hiddenEpisodes = await api('GET', `/api/v1/titles/${unlicensedSeries.rows[0].id}/episodes`);
+    assert.equal(hiddenEpisodes.status, 200);
+    assert.equal((hiddenEpisodes.json.episodes as unknown[]).length, 0);
+
+    const seriesRights = await api('POST', '/api/v1/admin/supply/rights', {
+      token: owner.token,
+      body: {
+        providerId: videoProviderId, targetType: 'series', targetId: unlicensedSeries.rows[0].id, territoryCode: 'TR',
+        allowedPlatforms: ['web'], allowsSubscriptionStreaming: true,
+      },
+    });
+    assert.equal(seriesRights.status, 201);
+    const seriesRightsApproval = await api('POST', `/api/v1/admin/supply/rights/${seriesRights.json.rightsId}/approve`, {
+      token: owner.token,
+      body: { contractReference: 'series-svod-TR-2026', evidenceUrl: 'https://rights.example.test/contracts/series-1' },
+    });
+    assert.equal(seriesRightsApproval.status, 200);
+
+    const catalogWithSeriesRights = await api('GET', '/api/v1/catalog');
+    assert.equal(catalogWithSeriesRights.status, 200);
+    const nowVisibleSeries = (catalogWithSeriesRights.json.titles as Array<Record<string, unknown>>)
+      .filter((title) => title.id === unlicensedSeries.rows[0].id);
+    assert.equal(nowVisibleSeries.length, 1);
+
+    const visibleSeriesDetails = await api('GET', `/api/v1/titles/${unlicensedSeries.rows[0].id}`);
+    assert.equal(visibleSeriesDetails.status, 200);
+    assert.ok((visibleSeriesDetails.json.episodes as unknown[]).length > 0);
+    const visibleSeriesEpisodeList = await api('GET', `/api/v1/titles/${unlicensedSeries.rows[0].id}/episodes`);
+    assert.equal(visibleSeriesEpisodeList.status, 200);
+    assert.ok((visibleSeriesEpisodeList.json.episodes as unknown[]).length > 0);
+
+    const episodeWithSource = await dbQuery<{ id: string; series_id: string }>(
+      `SELECT e.id,e.series_id FROM episodes e JOIN media_sources m
+       ON m.target_type='episode' AND m.target_id=e.id
+       WHERE e.series_id=$1 AND e.is_active=TRUE ORDER BY e.season_number,e.episode_number LIMIT 1`,
+      [unlicensedSeries.rows[0].id],
+    );
+    if (episodeWithSource.rows[0]) {
+      const inheritedEpisodePlayback = await api('POST', '/api/v1/playback/authorize', {
+        token: owner.token,
+        body: { targetType: 'episode', targetId: episodeWithSource.rows[0].id, deviceId: rightsCheckDevice },
+      });
+      assert.equal(inheritedEpisodePlayback.status, 200);
+      assert.equal(inheritedEpisodePlayback.json.authorized, true);
+    }
 
     process.env.STREAMX_TRUST_CF_IP_COUNTRY = 'true';
     const missingTrustedCountry = await api('POST', '/api/v1/playback/authorize', {
