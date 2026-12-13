@@ -69,9 +69,14 @@ function matchesCidr(value: bigint, network: bigint, bits: number, prefix: numbe
 }
 
 function gatewaySecret(): Buffer {
-  const secret = process.env.PLAYBACK_GATEWAY_SECRET?.trim()
-    || (process.env.NODE_ENV === 'production' ? '' : process.env.PLAYBACK_SIGNING_SECRET?.trim() || '');
+  const configuredSecret = process.env.PLAYBACK_GATEWAY_SECRET?.trim() || '';
+  const signingSecret = process.env.PLAYBACK_SIGNING_SECRET?.trim() || '';
+  const secret = configuredSecret
+    || (process.env.NODE_ENV === 'production' ? '' : signingSecret);
   if (secret.length < 32) throw new Error('PLAYBACK_GATEWAY_SECRET_NOT_CONFIGURED');
+  if (configuredSecret && signingSecret && configuredSecret === signingSecret) {
+    throw new Error('PLAYBACK_GATEWAY_SECRET_MUST_BE_DISTINCT');
+  }
   return crypto.createHash('sha256').update(secret, 'utf8').digest();
 }
 
@@ -194,11 +199,18 @@ export function isPlaybackGatewayConfigured(): boolean {
   try {
     const hosts = allowedHosts();
     const secret = process.env.PLAYBACK_GATEWAY_SECRET?.trim() || '';
+    const signingSecret = process.env.PLAYBACK_SIGNING_SECRET?.trim() || '';
     const apiOrigin = new URL(process.env.STREAMX_PUBLIC_API_URL?.trim() || '');
     return Boolean(
       hosts.size > 0 &&
       secret.length >= 32 &&
+      (!signingSecret || secret !== signingSecret) &&
       apiOrigin.protocol === 'https:' &&
+      apiOrigin.hostname.includes('.') &&
+      isIP(apiOrigin.hostname) === 0 &&
+      !apiOrigin.hostname.endsWith('.localhost') &&
+      !apiOrigin.hostname.endsWith('.local') &&
+      !apiOrigin.hostname.endsWith('.internal') &&
       !apiOrigin.username &&
       !apiOrigin.password &&
       !apiOrigin.port &&
