@@ -7,6 +7,7 @@ import {
   detectPlaybackManifestKind,
   isAllowedGatewayUrl,
   isPublicMediaIp,
+  isPlaybackGatewayConfigured,
   resolvePlaybackBaseResourceUrl,
   rewriteDashManifest,
   rewriteHlsManifest,
@@ -109,6 +110,11 @@ test('secure playback gateway encrypts and rewrites manifests, enforces sessions
   assert.equal(isPublicMediaIp('2001:4860:4860::8888'), true);
   assert.equal(isPublicMediaIp('64:ff9b::a9fe:a9fe'), false);
   assert.equal(isPublicMediaIp('3fff::1'), false);
+
+  const signingSecret = process.env.PLAYBACK_SIGNING_SECRET;
+  process.env.PLAYBACK_SIGNING_SECRET = process.env.PLAYBACK_GATEWAY_SECRET;
+  assert.equal(isPlaybackGatewayConfigured(), false);
+  process.env.PLAYBACK_SIGNING_SECRET = signingSecret || '';
 
   const capability = signPlaybackResource({
     mode: 'resource',
