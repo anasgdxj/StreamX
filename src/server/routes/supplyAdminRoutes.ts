@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { dbQuery, withDbTransaction } from '../../db/database.ts';
 import { requireAuth, requirePermission } from '../middleware/authRbac.ts';
 import { syncSportmonksFixtures } from '../services/sportmonksService.ts';
+import { isPlaybackGatewayConfigured } from '../services/playbackGateway.ts';
 import { createTmdbCatalogAdminRouter } from './tmdbCatalogAdminRoutes.ts';
 
 const providerSchema = z.object({
@@ -42,6 +43,74 @@ export function createSupplyAdminRouter(): Router {
   router.use(requireAuth, requirePermission('admin:access'));
 
   router.use('/tmdb', createTmdbCatalogAdminRouter());
+
+  router.get('/readiness', requirePermission('catalog:write'), async (_req, res) => {
+    try {
+      const [providers, rights, metadata] = await Promise.all([
+        dbQuery<{ id: string; slug: string; credential_env_var: string }>(
+          'SELECT id, slug, credential_env_var FROM content_providers ORDER BY slug',
+        ),
+        dbQuery<{ active: string; pending: string }>(
+          "SELECT COUNT(*) FILTER (WHERE rights_status='active' AND (valid_from IS NULL OR valid_from <= NOW()) AND (valid_until IS NULL OR valid_until > NOW()))::text AS active, " +
+          "COUNT(*) FILTER (WHERE rights_status='pending')::text AS pending FROM content_rights",
+        ),
+        dbQuery<{ pending_review: string; approved: string }>(
+          "SELECT COUNT(*) FILTER (WHERE review_status='pending_review')::text AS pending_review, " +
+          "COUNT(*) FILTER (WHERE review_status='approved')::text AS approved FROM provider_catalog_staging",
+        ),
+      ]);
+
+      const mediaHosts = (process.env.STREAMX_MEDIA_HOSTS || '').split(',').map((host) => host.trim()).filter(Boolean);
+      const gatewaySecret = process.env.PLAYBACK_GATEWAY_SECRET?.trim() || '';
+      const signingSecret = process.env.PLAYBACK_SIGNING_SECRET?.trim() || '';
+      const tmdbTokenConfigured = Boolean(process.env.TMDB_BEARER_TOKEN?.trim());
+      const tmdbOperatorFlagEnabled = process.env.TMDB_COMMERCIAL_APPROVED === 'true';
+      const sportmonksProvider = providers.rows.find((provider) => provider.slug === 'sportmonks');
+      const sportmonksCredentialName = sportmonksProvider?.credential_env_var || 'SPORTMONKS_TOKEN';
+      const sportmonksTokenConfigured = Boolean(process.env[sportmonksCredentialName]?.trim());
+      const credentialsConfigured = providers.rows.filter((provider) =>
+        Boolean(provider.credential_env_var && process.env[provider.credential_env_var]?.trim()),
+      ).length;
+
+      res.setHeader('Cache-Control', 'private, no-store');
+      res.json({
+        checkedAt: new Date().toISOString(),
+        providers: {
+          total: providers.rows.length,
+          credentialsConfigured,
+        },
+        sportsData: {
+          providerRegistered: Boolean(sportmonksProvider),
+          tokenConfigured: sportmonksTokenConfigured,
+          configurationComplete: Boolean(sportmonksProvider && sportmonksTokenConfigured),
+          connectivityTested: false,
+        },
+        tmdb: {
+          tokenConfigured: tmdbTokenConfigured,
+          operatorFlagEnabled: tmdbOperatorFlagEnabled,
+          searchEnabled: tmdbTokenConfigured && tmdbOperatorFlagEnabled,
+          writtenCommercialPermissionMustBeVerifiedSeparately: true,
+        },
+        playbackGateway: {
+          configured: isPlaybackGatewayConfigured(),
+          secretConfigured: gatewaySecret.length >= 32 && gatewaySecret !== signingSecret,
+          publicApiOriginConfigured: Boolean(process.env.STREAMX_PUBLIC_API_URL?.trim()),
+          allowedMediaHostCount: mediaHosts.length,
+        },
+        rights: {
+          active: Number(rights.rows[0]?.active || 0),
+          pending: Number(rights.rows[0]?.pending || 0),
+        },
+        metadata: {
+          pendingReview: Number(metadata.rows[0]?.pending_review || 0),
+          approved: Number(metadata.rows[0]?.approved || 0),
+        },
+      });
+    } catch (error) {
+      console.error('Load supply readiness failed:', error);
+      res.status(503).json({ error: 'SUPPLY_READINESS_UNAVAILABLE' });
+    }
+  });
 
   router.get('/providers', requirePermission('catalog:write'), async (_req, res) => {
     try {
