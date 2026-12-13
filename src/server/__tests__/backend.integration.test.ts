@@ -1160,9 +1160,15 @@ test('Production playback authorization fails closed before exposing any upstrea
   const previousFlag = process.env.STREAMX_ENABLE_PREVIEW_UNPROXIED_PLAYBACK;
   const previousAppUrl = process.env.APP_URL;
   const previousCorsOrigins = process.env.CORS_ORIGINS;
+  const previousGatewaySecret = process.env.PLAYBACK_GATEWAY_SECRET;
+  const previousPublicApiUrl = process.env.STREAMX_PUBLIC_API_URL;
+  const previousMediaHosts = process.env.STREAMX_MEDIA_HOSTS;
   try {
     process.env.NODE_ENV = 'production';
     delete process.env.STREAMX_ENABLE_PREVIEW_UNPROXIED_PLAYBACK;
+    delete process.env.PLAYBACK_GATEWAY_SECRET;
+    delete process.env.STREAMX_PUBLIC_API_URL;
+    delete process.env.STREAMX_MEDIA_HOSTS;
     const response = await api('POST', '/api/v1/playback/authorize', {
       body: {
         targetType: 'channel',
@@ -1172,7 +1178,7 @@ test('Production playback authorization fails closed before exposing any upstrea
     });
     assert.equal(response.status, 503);
     assert.match(String(response.headers.cacheControl), /no-store/);
-    assert.equal(response.json.error, 'SECURE_PLAYBACK_DELIVERY_NOT_CONFIGURED');
+    assert.equal(response.json.error, 'SECURE_PLAYBACK_GATEWAY_NOT_CONFIGURED');
     assert.equal(JSON.stringify(response.json).includes('https://'), false);
     assert.equal(JSON.stringify(response.json).includes('.m3u8'), false);
   } finally {
@@ -1184,6 +1190,12 @@ test('Production playback authorization fails closed before exposing any upstrea
     else process.env.APP_URL = previousAppUrl;
     if (previousCorsOrigins === undefined) delete process.env.CORS_ORIGINS;
     else process.env.CORS_ORIGINS = previousCorsOrigins;
+    if (previousGatewaySecret === undefined) delete process.env.PLAYBACK_GATEWAY_SECRET;
+    else process.env.PLAYBACK_GATEWAY_SECRET = previousGatewaySecret;
+    if (previousPublicApiUrl === undefined) delete process.env.STREAMX_PUBLIC_API_URL;
+    else process.env.STREAMX_PUBLIC_API_URL = previousPublicApiUrl;
+    if (previousMediaHosts === undefined) delete process.env.STREAMX_MEDIA_HOSTS;
+    else process.env.STREAMX_MEDIA_HOSTS = previousMediaHosts;
   }
 });
 

@@ -6,6 +6,7 @@ import type { EpgProgram, ExoPlayerMediaContract, LanguageCode, Title } from '..
 import { canAuthorizeDevice, filterTitles, getSimilarTitles } from '../../utils/streamxLogic.ts';
 import { resolvePrincipalFromHeader } from '../middleware/authRbac.ts';
 import { getServerStreamFallback, signPlaybackSession, verifyPlaybackToken } from '../mediaRegistry.ts';
+import { buildPlaybackGatewayUrl, isAllowedGatewayUrl, isPlaybackGatewayConfigured, proxyPlaybackResource, signPlaybackResource, verifyPlaybackResource } from '../services/playbackGateway.ts';
 import { createAccountRouter } from './accountRoutes.ts';
 import { createAdminRouter } from './adminRoutes.ts';
 import { createAuthRouter, getActiveSubscriptionSummary } from './authRoutes.ts';
@@ -922,12 +923,10 @@ export function createApiV1Router(): Router {
 
     const { targetType, targetId, deviceId } = parsed.data;
 
-    // The current player contract sends the upstream media URL to clients.
-    // A signed playback token alone does not protect HLS/DASH manifests or
-    // segments at the upstream host. Fail closed in production until a
-    // server-side/edge playback gateway is implemented and configured.
-    if (process.env.NODE_ENV === 'production' && !isPreviewUnproxiedPlaybackEnabled()) {
-      res.status(503).json({ error: 'SECURE_PLAYBACK_DELIVERY_NOT_CONFIGURED' });
+    const gatewayConfigured = isPlaybackGatewayConfigured();
+    const previewUnproxied = isPreviewUnproxiedPlaybackEnabled() && req.headers.origin === PREVIEW_UI_ORIGIN;
+    if (process.env.NODE_ENV === 'production' && !gatewayConfigured && !previewUnproxied) {
+      res.status(503).json({ error: 'SECURE_PLAYBACK_GATEWAY_NOT_CONFIGURED' });
       return;
     }
 
@@ -1052,6 +1051,11 @@ export function createApiV1Router(): Router {
         }
       }
 
+      if (gatewayConfigured && !isAllowedGatewayUrl(resolvedUrl)) {
+        res.status(503).json({ error: 'MEDIA_SOURCE_HOST_NOT_ALLOWED' });
+        return;
+      }
+
       const expiresAt = Date.now() + 2 * 60 * 60 * 1000;
       const sessionId = crypto.randomUUID();
       const sessionUid = principal?.userId ?? 'preview_guest';
@@ -1065,18 +1069,25 @@ export function createApiV1Router(): Router {
         sessionId,
       });
 
+      const playbackStreamUrl = gatewayConfigured
+        ? buildPlaybackGatewayUrl('/api/v1/playback/resource/' + signPlaybackResource({
+            mode: 'resource',
+            sessionId,
+            upstreamUrl: resolvedUrl,
+            expiresAt,
+          }))
+        : resolvedUrl;
+
       await dbQuery(
-        `INSERT INTO playback_sessions (
-           session_id, user_id, device_id, target_type, target_id,
-           is_free_preview, is_admin, expires_at
-         ) VALUES ($1, $2, $3, $4, $5, $6, $7, TO_TIMESTAMP($8 / 1000.0))`,
-        [sessionId, principal?.userId ?? null, deviceId, targetType, targetId, isFreePreview, isAdmin, expiresAt],
+        'INSERT INTO playback_sessions (session_id, user_id, auth_session_id, device_id, target_type, target_id, is_free_preview, is_admin, expires_at) ' +
+        'VALUES ($1, $2, $3, $4, $5, $6, $7, $8, TO_TIMESTAMP($9 / 1000.0))',
+        [sessionId, principal?.userId ?? null, principal?.sessionId ?? null, deviceId, targetType, targetId, isFreePreview, isAdmin, expiresAt],
       );
 
       const exoPlayerMedia: ExoPlayerMediaContract = {
         mediaId: targetId,
         mimeType: resolvedType === 'hls' ? 'application/x-mpegURL' : 'application/dash+xml',
-        uri: resolvedUrl,
+        uri: playbackStreamUrl,
         authHeader: `Bearer ${playbackToken}`,
         startPositionMs: Math.max(0, Math.round(resumePositionSeconds * 1000)),
         isLive: targetType === 'channel',
@@ -1085,7 +1096,7 @@ export function createApiV1Router(): Router {
       res.json({
         authorized: true,
         streamType: resolvedType,
-        streamUrl: resolvedUrl,
+        streamUrl: playbackStreamUrl,
         playbackToken,
         sessionId,
         expiresAt,
@@ -1097,6 +1108,205 @@ export function createApiV1Router(): Router {
       console.error('Playback authorize error:', err);
       res.status(500).json({ error: 'PLAYBACK_AUTHORIZATION_FAILED' });
     }
+  });
+
+  const verifyGatewaySession = async (
+    req: import('express').Request,
+    res: import('express').Response,
+    claims: NonNullable<ReturnType<typeof verifyPlaybackResource>>,
+  ): Promise<boolean> => {
+    res.setHeader('Cache-Control', 'private, no-store, max-age=0');
+    res.setHeader('Pragma', 'no-cache');
+    res.setHeader('Referrer-Policy', 'no-referrer');
+
+    const authHeader = typeof req.headers.authorization === 'string' ? req.headers.authorization : '';
+    const bearer = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    const playbackClaims = verifyPlaybackToken(bearer);
+    if (!playbackClaims || playbackClaims.sessionId !== claims.sessionId || claims.expiresAt > playbackClaims.expiresAt) {
+      res.status(401).end('INVALID_PLAYBACK_CREDENTIAL');
+      return false;
+    }
+
+    try {
+      const sessionResult = await dbQuery<{
+        user_id: string | null;
+        auth_session_id: string | null;
+        account_status: string | null;
+        email_verified: boolean | null;
+        auth_session_expires_at: string | null;
+        auth_session_revoked_at: string | null;
+        device_id: string;
+        target_type: 'channel' | 'movie' | 'episode';
+        target_id: string;
+        is_free_preview: boolean;
+        is_admin: boolean;
+        expires_at: string;
+        revoked_at: string | null;
+      }>(
+        'SELECT ps.user_id, ps.auth_session_id, u.status AS account_status, u.email_verified, ' +
+        'us.expires_at AS auth_session_expires_at, us.revoked_at AS auth_session_revoked_at, ' +
+        'ps.device_id, ps.target_type, ps.target_id, ps.is_free_preview, ps.is_admin, ps.expires_at, ps.revoked_at ' +
+        'FROM playback_sessions ps LEFT JOIN users u ON u.id=ps.user_id ' +
+        'LEFT JOIN user_sessions us ON us.id=ps.auth_session_id AND us.user_id=ps.user_id ' +
+        'WHERE ps.session_id=$1 LIMIT 1',
+        [claims.sessionId],
+      );
+      const session = sessionResult.rows[0];
+      if (
+        !session ||
+        session.revoked_at ||
+        Date.parse(session.expires_at) <= Date.now() ||
+        session.device_id !== playbackClaims.deviceId ||
+        session.target_type !== playbackClaims.targetType ||
+        session.target_id !== playbackClaims.targetId ||
+        (session.user_id ?? 'preview_guest') !== playbackClaims.uid ||
+        (!session.user_id && !session.is_free_preview)
+      ) {
+        res.status(401).end('PLAYBACK_SESSION_REVOKED_OR_EXPIRED');
+        return false;
+      }
+
+      if (session.user_id && (session.account_status !== 'active' || session.email_verified !== true)) {
+        await dbQuery(
+          'UPDATE playback_sessions SET revoked_at=NOW() WHERE session_id=$1 AND revoked_at IS NULL',
+          [claims.sessionId],
+        );
+        res.status(403).end('ACCOUNT_NOT_ACTIVE');
+        return false;
+      }
+      if (
+        session.auth_session_id &&
+        (!session.auth_session_expires_at ||
+          session.auth_session_revoked_at ||
+          Date.parse(session.auth_session_expires_at) <= Date.now())
+      ) {
+        await dbQuery(
+          'UPDATE playback_sessions SET revoked_at=NOW() WHERE session_id=$1 AND revoked_at IS NULL',
+          [claims.sessionId],
+        );
+        res.status(401).end('AUTH_SESSION_REVOKED_OR_EXPIRED');
+        return false;
+      }
+
+      if (session.user_id && !session.is_free_preview && !session.is_admin) {
+        const summary = await getActiveSubscriptionSummary(session.user_id);
+        if (summary.subscriptionStatus !== 'active') {
+          await dbQuery(
+            'UPDATE playback_sessions SET revoked_at=NOW() WHERE session_id=$1 AND revoked_at IS NULL',
+            [claims.sessionId],
+          );
+          res.status(403).end('SUBSCRIPTION_REQUIRED');
+          return false;
+        }
+      }
+
+      if (session.user_id) {
+        const deviceResult = await dbQuery<{ platform: string }>(
+          'SELECT platform FROM user_devices WHERE user_id=$1 AND device_id=$2 LIMIT 1',
+          [session.user_id, session.device_id],
+        );
+        if (shouldEnforceContentRights() && !deviceResult.rows[0]) {
+          res.status(403).end('DEVICE_NOT_REGISTERED_FOR_CONTENT_RIGHTS');
+          return false;
+        }
+        if (shouldEnforceContentRights()) {
+          const territoryCode = resolvePlaybackTerritory(req.headers as Record<string, unknown>);
+          const platform = deviceResult.rows[0] ? toRightsPlatform(deviceResult.rows[0].platform) : null;
+          if (!territoryCode || !platform) {
+            res.status(503).end('PLAYBACK_TERRITORY_OR_PLATFORM_NOT_CONFIGURED');
+            return false;
+          }
+          const requiredRight = session.target_type === 'channel' ? 'allows_live_streaming' : 'allows_subscription_streaming';
+          const rightsResult = await dbQuery<{ allowed: boolean }>(
+            'SELECT EXISTS (SELECT 1 FROM content_rights ' +
+            "WHERE ((target_type=$1 AND target_id=$2) OR ($1='episode' AND target_type='series' " +
+            'AND target_id=(SELECT series_id FROM episodes WHERE id=$2 LIMIT 1))) ' +
+            "AND territory_code=$3 AND rights_status='active' " +
+            'AND (valid_from IS NULL OR valid_from <= NOW()) ' +
+            'AND (valid_until IS NULL OR valid_until > NOW()) ' +
+            'AND $4 = ANY(allowed_platforms) ' +
+            "AND CASE WHEN $5='allows_live_streaming' THEN allows_live_streaming ELSE allows_subscription_streaming END = TRUE) AS allowed",
+            [session.target_type, session.target_id, territoryCode, platform, requiredRight],
+          );
+          if (!rightsResult.rows[0]?.allowed) {
+            res.status(403).end('CONTENT_RIGHTS_NOT_ACTIVE_FOR_TERRITORY_OR_PLATFORM');
+            return false;
+          }
+        }
+      } else if (shouldEnforceContentRights()) {
+        res.status(401).end('AUTH_REQUIRED_FOR_CONTENT_RIGHTS_CHECK');
+        return false;
+      }
+
+      await dbQuery(
+        'UPDATE playback_sessions SET last_verified_at=NOW() WHERE session_id=$1 AND revoked_at IS NULL',
+        [claims.sessionId],
+      );
+      return true;
+    } catch {
+      res.status(503).end('PLAYBACK_SESSION_CHECK_UNAVAILABLE');
+      return false;
+    }
+  };
+
+  const handlePlaybackResource = async (
+    req: import('express').Request,
+    res: import('express').Response,
+    expectedMode: 'resource' | 'base',
+    suffix?: string,
+  ) => {
+    const token = typeof req.params.resourceToken === 'string' ? req.params.resourceToken : '';
+    const claims = verifyPlaybackResource(token);
+    if (!claims || claims.mode !== expectedMode) {
+      res.status(401).end('INVALID_OR_EXPIRED_MEDIA_RESOURCE');
+      return;
+    }
+    if (!await verifyGatewaySession(req, res, claims)) return;
+
+    let rawQuery = '';
+    const queryIndex = req.originalUrl.indexOf('?');
+    if (queryIndex >= 0) rawQuery = req.originalUrl.slice(queryIndex);
+    if (rawQuery.length > 2048) {
+      res.status(400).end('INVALID_MEDIA_RESOURCE_QUERY');
+      return;
+    }
+
+    const apiOrigin = process.env.STREAMX_PUBLIC_API_URL?.trim()
+      ? new URL(process.env.STREAMX_PUBLIC_API_URL.trim()).origin
+      : req.protocol + '://' + req.get('host');
+    await proxyPlaybackResource({
+      upstreamUrl: claims.upstreamUrl,
+      sessionId: claims.sessionId,
+      expiresAt: claims.expiresAt,
+      apiOrigin,
+      requestMethod: req.method === 'HEAD' ? 'HEAD' : 'GET',
+      range: typeof req.headers.range === 'string' ? req.headers.range : undefined,
+      response: res,
+      baseSuffix: expectedMode === 'base' ? (suffix || '') : undefined,
+      rawQuery,
+    });
+  };
+
+  const runPlaybackResourceRoute = (
+    req: import('express').Request,
+    res: import('express').Response,
+    mode: 'resource' | 'base',
+    suffix?: string,
+  ) => {
+    void handlePlaybackResource(req, res, mode, suffix).catch(() => {
+      if (res.headersSent) res.destroy();
+      else res.status(502).end('PLAYBACK_GATEWAY_FAILED');
+    });
+  };
+
+  router.get('/playback/resource/:resourceToken', (req, res) => {
+    runPlaybackResourceRoute(req, res, 'resource');
+  });
+  router.get('/playback/base/:resourceToken', (req, res) => {
+    runPlaybackResourceRoute(req, res, 'base');
+  });
+  router.get('/playback/base/:resourceToken/*', (req, res) => {
+    runPlaybackResourceRoute(req, res, 'base', (req.params as Record<string, string>)['0'] || '');
   });
 
   // Verifies HMAC-signed playbackToken for Web/Android/Edge clients
