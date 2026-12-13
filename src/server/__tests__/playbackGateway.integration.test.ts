@@ -290,4 +290,36 @@ test('secure playback gateway encrypts and rewrites manifests, enforces sessions
   const suspendedAccountPlayback = await api('GET', suspendedResourcePath, { token: suspendedPlaybackToken });
   assert.equal(suspendedAccountPlayback.status, 403);
   assert.equal(suspendedAccountPlayback.json.raw, 'ACCOUNT_NOT_ACTIVE');
+
+  const previousAdminEmail = process.env.STREAMX_SUPER_ADMIN_EMAIL;
+  const previousTmdbToken = process.env.TMDB_BEARER_TOKEN;
+  const previousTmdbFlag = process.env.TMDB_COMMERCIAL_APPROVED;
+  const previousSportsToken = process.env.SPORTMONKS_TOKEN;
+  process.env.STREAMX_SUPER_ADMIN_EMAIL = 'gateway-admin@streamx.test';
+  process.env.TMDB_BEARER_TOKEN = 'tmdb-secret-must-not-be-returned';
+  process.env.TMDB_COMMERCIAL_APPROVED = 'true';
+  process.env.SPORTMONKS_TOKEN = 'sportmonks-secret-must-not-be-returned';
+  try {
+    const admin = await registerAndLogin('gateway-admin@streamx.test');
+    await dbQuery("UPDATE users SET role_id='role_super_admin' WHERE id=$1", [admin.userId]);
+    const readiness = await api('GET', '/api/v1/admin/supply/readiness', { token: admin.token });
+    assert.equal(readiness.status, 200);
+    assert.equal((readiness.json.playbackGateway as Record<string, unknown>).configured, true);
+    assert.equal((readiness.json.tmdb as Record<string, unknown>).searchEnabled, true);
+    assert.equal((readiness.json.tmdb as Record<string, unknown>).writtenCommercialPermissionMustBeVerifiedSeparately, true);
+    assert.equal((readiness.json.sportsData as Record<string, unknown>).tokenConfigured, true);
+    assert.equal((readiness.json.sportsData as Record<string, unknown>).configurationComplete, true);
+    assert.equal(JSON.stringify(readiness.json).includes('tmdb-secret-must-not-be-returned'), false);
+    assert.equal(JSON.stringify(readiness.json).includes('sportmonks-secret-must-not-be-returned'), false);
+    assert.equal(JSON.stringify(readiness.json).includes('gateway-encryption-secret'), false);
+  } finally {
+    if (previousAdminEmail === undefined) delete process.env.STREAMX_SUPER_ADMIN_EMAIL;
+    else process.env.STREAMX_SUPER_ADMIN_EMAIL = previousAdminEmail;
+    if (previousTmdbToken === undefined) delete process.env.TMDB_BEARER_TOKEN;
+    else process.env.TMDB_BEARER_TOKEN = previousTmdbToken;
+    if (previousTmdbFlag === undefined) delete process.env.TMDB_COMMERCIAL_APPROVED;
+    else process.env.TMDB_COMMERCIAL_APPROVED = previousTmdbFlag;
+    if (previousSportsToken === undefined) delete process.env.SPORTMONKS_TOKEN;
+    else process.env.SPORTMONKS_TOKEN = previousSportsToken;
+  }
 });
