@@ -1538,3 +1538,122 @@ test('Content supply admin APIs keep provider secrets server-side and require ev
     globalThis.fetch = previousFetch;
   }
 });
+
+
+test('TMDB metadata search is commercially gated and review never creates playable media or rights', async () => {
+  const previousOwner = process.env.STREAMX_SUPER_ADMIN_EMAIL;
+  const previousApproval = process.env.TMDB_COMMERCIAL_APPROVED;
+  const previousToken = process.env.TMDB_BEARER_TOKEN;
+  const previousFetch = globalThis.fetch;
+  const ownerEmail = 'tmdb-owner@streamx.test';
+  process.env.STREAMX_SUPER_ADMIN_EMAIL = ownerEmail;
+  delete process.env.TMDB_COMMERCIAL_APPROVED;
+  delete process.env.TMDB_BEARER_TOKEN;
+
+  let upstreamCalls = 0;
+  globalThis.fetch = (async (input, init) => {
+    const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url);
+    if (url.hostname === 'api.themoviedb.org') {
+      upstreamCalls += 1;
+      assert.equal(url.pathname, '/3/search/movie');
+      assert.equal(url.searchParams.get('query'), 'Example Movie');
+      assert.equal(url.searchParams.get('include_adult'), 'false');
+      assert.equal(new Headers(init?.headers).get('authorization'), 'Bearer test-tmdb-bearer-token');
+      return new Response(JSON.stringify({
+        page: 1,
+        total_pages: 1,
+        total_results: 2,
+        results: [
+          { id: 12345, title: 'Example Movie', original_title: 'Example Movie', adult: false, overview: 'Metadata only', release_date: '2026-01-01', vote_count: 12 },
+          { id: 12346, title: 'Adult Example', adult: true, overview: 'Must be filtered' },
+        ],
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }
+    return previousFetch(input, init);
+  }) as typeof fetch;
+
+  try {
+    const owner = await registerAndLogin(ownerEmail);
+    await dbQuery("UPDATE users SET role_id = 'role_super_admin' WHERE id = $1", [owner.userId]);
+
+    const approvalBlocked = await api('POST', '/api/v1/admin/supply/tmdb/catalog/search', {
+      token: owner.token,
+      body: { query: 'Example Movie', mediaType: 'movie', language: 'en-US', page: 1 },
+    });
+    assert.equal(approvalBlocked.status, 409);
+    assert.equal(approvalBlocked.json.error, 'TMDB_COMMERCIAL_APPROVAL_REQUIRED');
+    assert.equal(upstreamCalls, 0);
+
+    process.env.TMDB_COMMERCIAL_APPROVED = 'true';
+    const credentialBlocked = await api('POST', '/api/v1/admin/supply/tmdb/catalog/search', {
+      token: owner.token,
+      body: { query: 'Example Movie', mediaType: 'movie', language: 'en-US', page: 1 },
+    });
+    assert.equal(credentialBlocked.status, 409);
+    assert.equal(credentialBlocked.json.error, 'TMDB_CREDENTIAL_MISSING');
+    assert.equal(upstreamCalls, 0);
+
+    process.env.TMDB_BEARER_TOKEN = 'test-tmdb-bearer-token';
+    const imported = await api('POST', '/api/v1/admin/supply/tmdb/catalog/search', {
+      token: owner.token,
+      body: { query: 'Example Movie', mediaType: 'movie', language: 'en-US', page: 1 },
+    });
+    assert.equal(imported.status, 200);
+    assert.equal(imported.json.recordsSeen, 1);
+    assert.equal(imported.json.metadataOnly, true);
+    assert.equal(imported.json.watchable, false);
+    assert.equal(imported.json.rightsGranted, false);
+    assert.equal(JSON.stringify(imported.json).includes('test-tmdb-bearer-token'), false);
+    assert.equal(upstreamCalls, 1);
+
+    const stored = await dbQuery<{ id: string; review_status: string; media_type: string }>(
+      "SELECT id,review_status,media_type FROM provider_catalog_staging WHERE provider_id='provider_tmdb'",
+    );
+    assert.equal(stored.rows.length, 1);
+    assert.equal(stored.rows[0].review_status, 'pending_review');
+    assert.equal(stored.rows[0].media_type, 'movie');
+
+    const listed = await api('GET', '/api/v1/admin/supply/tmdb/catalog/staging?status=pending_review', {
+      token: owner.token,
+    });
+    assert.equal(listed.status, 200);
+    assert.equal(listed.headers.cacheControl, 'private, no-store');
+    assert.equal((listed.json.items as unknown[]).length, 1);
+    assert.equal(listed.json.watchable, false);
+
+    const approved = await api(
+      'PATCH',
+      '/api/v1/admin/supply/tmdb/catalog/staging/' + stored.rows[0].id + '/review',
+      { token: owner.token, body: { decision: 'approve', notes: 'Metadata reviewed only.' } },
+    );
+    assert.equal(approved.status, 200);
+    assert.equal(approved.json.reviewStatus, 'approved');
+    assert.equal(approved.json.metadataApprovedOnly, true);
+    assert.equal(approved.json.watchable, false);
+    assert.equal(approved.json.rightsGranted, false);
+    assert.equal(approved.json.promotionPerformed, false);
+
+    const rights = await dbQuery<{ count: string }>('SELECT COUNT(*)::text AS count FROM content_rights');
+    assert.equal(Number(rights.rows[0].count), 0);
+    const stillOnlyStaging = await dbQuery<{ count: string }>(
+      "SELECT COUNT(*)::text AS count FROM provider_catalog_staging WHERE review_status='approved'",
+    );
+    assert.equal(Number(stillOnlyStaging.rows[0].count), 1);
+
+    const duplicateReview = await api(
+      'PATCH',
+      '/api/v1/admin/supply/tmdb/catalog/staging/' + stored.rows[0].id + '/review',
+      { token: owner.token, body: { decision: 'approve' } },
+    );
+    assert.equal(duplicateReview.status, 409);
+    assert.equal(duplicateReview.json.error, 'TMDB_ITEM_ALREADY_REVIEWED');
+  } finally {
+    if (previousOwner === undefined) delete process.env.STREAMX_SUPER_ADMIN_EMAIL;
+    else process.env.STREAMX_SUPER_ADMIN_EMAIL = previousOwner;
+    if (previousApproval === undefined) delete process.env.TMDB_COMMERCIAL_APPROVED;
+    else process.env.TMDB_COMMERCIAL_APPROVED = previousApproval;
+    if (previousToken === undefined) delete process.env.TMDB_BEARER_TOKEN;
+    else process.env.TMDB_BEARER_TOKEN = previousToken;
+    globalThis.fetch = previousFetch;
+  }
+});
