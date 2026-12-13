@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { dbQuery, withDbTransaction } from '../../db/database.ts';
 import { requireAuth, requirePermission } from '../middleware/authRbac.ts';
 import { syncSportmonksFixtures } from '../services/sportmonksService.ts';
+import { createTmdbCatalogAdminRouter } from './tmdbCatalogAdminRoutes.ts';
 
 const providerSchema = z.object({
   slug: z.string().trim().toLowerCase().regex(/^[a-z0-9][a-z0-9-]{1,62}$/),
@@ -39,6 +40,8 @@ function auditId() {
 export function createSupplyAdminRouter(): Router {
   const router = Router();
   router.use(requireAuth, requirePermission('admin:access'));
+
+  router.use('/tmdb', createTmdbCatalogAdminRouter());
 
   router.get('/providers', requirePermission('catalog:write'), async (_req, res) => {
     try {
