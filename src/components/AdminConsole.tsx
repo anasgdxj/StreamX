@@ -81,6 +81,9 @@ export function AdminConsole({ onExitAdmin }: { onExitAdmin: () => void }) {
   const [supplyRights, setSupplyRights] = useState<Array<{ id: string; target_type: string; target_id: string; territory_code: string; rights_status: string; provider_name: string; contract_reference: string; evidence_url: string }>>([]);
   const [supplyFixtures, setSupplyFixtures] = useState<Array<{ id: string; starts_at: string; status: string; home_score: number | null; away_score: number | null; competition_name: string | null; home_team: string; away_team: string }>>([]);
   const [supplySyncRuns, setSupplySyncRuns] = useState<Array<{ id: string; status: string; started_at: string; finished_at: string | null; records_seen: number; records_created: number; records_updated: number; records_skipped: number; error_code: string; provider_name: string }>>([]);
+  const [tmdbStagingItems, setTmdbStagingItems] = useState<Array<{ id: string; external_id: string; media_type: string; language: string; title: string; original_title: string; overview: string; release_date: string; review_status: string; review_notes: string }>>([]);
+  const [tmdbSearch, setTmdbSearch] = useState({ query: '', mediaType: 'movie' as 'movie' | 'tv', language: 'en-US' });
+  const [tmdbSearching, setTmdbSearching] = useState(false);
   const [newProvider, setNewProvider] = useState({ slug: '', displayName: '', providerType: 'sports_data', credentialEnvVar: '' });
   const [newRight, setNewRight] = useState({ providerId: '', targetType: 'movie', targetId: '', territoryCode: 'TR', contractReference: '', evidenceUrl: '' });
   const [sportsSyncRange, setSportsSyncRange] = useState({ startDate: localDateInputValue(), endDate: localDateInputValue() });
@@ -346,18 +349,22 @@ export function AdminConsole({ onExitAdmin }: { onExitAdmin: () => void }) {
 
   const loadSupplyData = useCallback(async () => {
     try {
-      const [providersRes, rightsRes, fixturesRes, runsRes] = await Promise.all([
+      const [providersRes, rightsRes, fixturesRes, runsRes, tmdbRes] = await Promise.all([
         apiFetch('/api/v1/admin/supply/providers'),
         apiFetch('/api/v1/admin/supply/rights'),
         apiFetch('/api/v1/admin/supply/sports/fixtures'),
         apiFetch('/api/v1/admin/supply/sports/sync-runs'),
+        apiFetch('/api/v1/admin/supply/tmdb/catalog/staging?status=pending_review'),
       ]);
-      if (!providersRes.ok || !rightsRes.ok || !fixturesRes.ok || !runsRes.ok) throw new Error('SUPPLY_DATA_LOAD_FAILED');
-      const [providersData, rightsData, fixturesData, runsData] = await Promise.all([providersRes.json(), rightsRes.json(), fixturesRes.json(), runsRes.json()]);
+      if (!providersRes.ok || !rightsRes.ok || !fixturesRes.ok || !runsRes.ok || !tmdbRes.ok) throw new Error('SUPPLY_DATA_LOAD_FAILED');
+      const [providersData, rightsData, fixturesData, runsData, tmdbData] = await Promise.all([
+        providersRes.json(), rightsRes.json(), fixturesRes.json(), runsRes.json(), tmdbRes.json(),
+      ]);
       setSupplyProviders(providersData.providers || []);
       setSupplyRights(rightsData.rights || []);
       setSupplyFixtures(fixturesData.fixtures || []);
       setSupplySyncRuns(runsData.runs || []);
+      setTmdbStagingItems(tmdbData.items || []);
       if (!newRight.providerId && providersData.providers?.[0]?.id) setNewRight((current) => ({ ...current, providerId: providersData.providers[0].id }));
     } catch (error) {
       setStatusMessage(error instanceof Error ? error.message : 'SUPPLY_DATA_LOAD_FAILED');
@@ -428,6 +435,45 @@ export function AdminConsole({ onExitAdmin }: { onExitAdmin: () => void }) {
       setStatusMessage(error instanceof Error ? error.message : 'SPORTS_SYNC_FAILED');
     } finally {
       setSportsSyncing(false);
+    }
+  };
+
+  const handleTmdbSearch = async (event: React.FormEvent) => {
+    event.preventDefault();
+    setTmdbSearching(true);
+    setStatusMessage(null);
+    try {
+      const response = await apiFetch('/api/v1/admin/supply/tmdb/catalog/search', {
+        method: 'POST',
+        body: JSON.stringify({ ...tmdbSearch, page: 1 }),
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || 'TMDB_CATALOG_SEARCH_FAILED');
+      setStatusMessage(lang === 'ar'
+        ? 'تم حفظ ' + data.recordsSeen + ' نتيجة كمسودات مراجعة. لم تُمنح أي حقوق بث.'
+        : data.recordsSeen + ' results saved as review drafts. No playback rights were granted.');
+      await loadSupplyData();
+    } catch (error) {
+      setStatusMessage(error instanceof Error ? error.message : 'TMDB_CATALOG_SEARCH_FAILED');
+    } finally {
+      setTmdbSearching(false);
+    }
+  };
+
+  const handleTmdbReview = async (itemId: string, decision: 'approve' | 'reject') => {
+    try {
+      const response = await apiFetch('/api/v1/admin/supply/tmdb/catalog/staging/' + encodeURIComponent(itemId) + '/review', {
+        method: 'PATCH',
+        body: JSON.stringify({ decision }),
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || 'TMDB_METADATA_REVIEW_FAILED');
+      setStatusMessage(lang === 'ar'
+        ? 'تمت مراجعة البيانات الوصفية فقط. المحتوى ما زال غير قابل للمشاهدة.'
+        : 'Metadata reviewed only. This item is still not playable.');
+      await loadSupplyData();
+    } catch (error) {
+      setStatusMessage(error instanceof Error ? error.message : 'TMDB_METADATA_REVIEW_FAILED');
     }
   };
 
@@ -1087,6 +1133,77 @@ export function AdminConsole({ onExitAdmin }: { onExitAdmin: () => void }) {
                 <button type="submit" className="md:col-span-2 justify-self-start px-4 py-2 bg-[#E5A93B] text-[#07080A] rounded-lg text-sm font-bold">{lang === 'ar' ? 'تسجيل المزود' : 'Register provider'}</button>
               </form>
               <div className="grid sm:grid-cols-2 gap-3">{supplyProviders.map((provider) => <div key={provider.id} className="rounded-lg border border-white/10 p-3 text-sm"><div className="font-semibold">{provider.display_name}</div><div className="text-xs text-[#9AA2B1]">{provider.slug} · {provider.provider_type}</div><div className="mt-2 text-xs">{provider.status} · {provider.credential_configured ? 'Credential configured' : 'Credential missing'}</div><div className="mt-1 text-[11px] text-[#9AA2B1]">{lang === 'ar' ? 'آخر مزامنة' : 'Last sync'}: {provider.last_synced_at ? new Date(provider.last_synced_at).toLocaleString() : '—'} · {provider.last_sync_status}{provider.last_sync_error_code ? ` · ${provider.last_sync_error_code}` : ''}</div><button type="button" onClick={() => void handleValidateProvider(provider.id)} className="mt-3 px-3 py-1.5 rounded-md border border-white/10 text-xs hover:border-[#E5A93B]">{lang === 'ar' ? 'فحص إعداد المفتاح' : 'Check key configuration'}</button></div>)}</div>
+            </section>
+            <section className="bg-[#101216] border border-white/[0.08] rounded-xl p-5 space-y-4">
+              <div>
+                <h2 className="font-semibold">{lang === 'ar' ? 'استيراد بيانات الأفلام والمسلسلات (TMDB)' : 'Import movie & series metadata (TMDB)'}</h2>
+                <p className="text-xs text-[#9AA2B1] mt-1">
+                  {lang === 'ar'
+                    ? 'يتطلب إذن الاستخدام التجاري المكتوب أولاً، ثم TMDB_BEARER_TOKEN وTMDB_COMMERCIAL_APPROVED=true في بيئة الخادم. الموافقة هنا تخص البيانات الوصفية فقط ولا تمنح حقوق عرض أو بث.'
+                    : 'Written commercial permission is required first, then TMDB_BEARER_TOKEN and TMDB_COMMERCIAL_APPROVED=true in the API environment. Approval here covers metadata review only, never distribution or playback rights.'}
+                </p>
+              </div>
+              <form onSubmit={handleTmdbSearch} className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                <input
+                  required
+                  minLength={2}
+                  maxLength={120}
+                  value={tmdbSearch.query}
+                  onChange={(event) => setTmdbSearch({ ...tmdbSearch, query: event.target.value })}
+                  placeholder={lang === 'ar' ? 'ابحث عن فيلم أو مسلسل' : 'Search for a movie or series'}
+                  className="md:col-span-2 bg-[#07080A] border border-white/10 rounded-lg px-3 py-2 text-sm"
+                />
+                <select
+                  value={tmdbSearch.mediaType}
+                  onChange={(event) => setTmdbSearch({ ...tmdbSearch, mediaType: event.target.value as 'movie' | 'tv' })}
+                  className="bg-[#07080A] border border-white/10 rounded-lg px-3 py-2 text-sm"
+                >
+                  <option value="movie">Movies</option>
+                  <option value="tv">TV series</option>
+                </select>
+                <select
+                  value={tmdbSearch.language}
+                  onChange={(event) => setTmdbSearch({ ...tmdbSearch, language: event.target.value })}
+                  className="bg-[#07080A] border border-white/10 rounded-lg px-3 py-2 text-sm"
+                >
+                  <option value="en-US">English</option>
+                  <option value="ar-SA">العربية</option>
+                  <option value="tr-TR">Türkçe</option>
+                </select>
+                <button
+                  type="submit"
+                  disabled={tmdbSearching || tmdbSearch.query.trim().length < 2}
+                  className="md:col-span-2 justify-self-start px-4 py-2 bg-[#E5A93B] text-[#07080A] rounded-lg text-sm font-bold disabled:opacity-50"
+                >
+                  {tmdbSearching ? (lang === 'ar' ? 'جارٍ البحث…' : 'Searching…') : (lang === 'ar' ? 'بحث وحفظ كمسودات' : 'Search & save drafts')}
+                </button>
+              </form>
+              <div className="space-y-3">
+                <h3 className="text-sm font-semibold">{lang === 'ar' ? 'مسودات بانتظار المراجعة' : 'Metadata drafts awaiting review'} ({tmdbStagingItems.length})</h3>
+                {tmdbStagingItems.length === 0 ? (
+                  <p className="text-sm text-[#9AA2B1]">{lang === 'ar' ? 'لا توجد مسودات حاليًا. الاستيراد معطل حتى استكمال اعتماد TMDB التجاري.' : 'No drafts yet. Import remains disabled until TMDB commercial approval is obtained.'}</p>
+                ) : tmdbStagingItems.map((item) => (
+                  <article key={item.id} className="rounded-lg border border-white/10 p-3 space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="font-semibold text-sm">{item.title} <span className="text-xs text-[#9AA2B1]">· {item.media_type} · {item.release_date || '—'}</span></div>
+                      <span className="text-xs text-[#E5A93B]">{item.review_status}</span>
+                    </div>
+                    <p className="text-xs text-[#9AA2B1]">{item.overview.slice(0, 260)}{item.overview.length > 260 ? '…' : ''}</p>
+                    <p className="text-[11px] text-[#9AA2B1]">TMDB ID: {item.external_id} · {item.language}</p>
+                    {perms.has('roles:manage') && item.review_status === 'pending_review' && (
+                      <div className="flex flex-wrap gap-2">
+                        <button type="button" onClick={() => void handleTmdbReview(item.id, 'approve')} className="px-3 py-1.5 bg-[#E5A93B] text-[#07080A] rounded-md text-xs font-semibold">{lang === 'ar' ? 'اعتماد البيانات' : 'Approve metadata'}</button>
+                        <button type="button" onClick={() => void handleTmdbReview(item.id, 'reject')} className="px-3 py-1.5 border border-white/15 rounded-md text-xs">{lang === 'ar' ? 'رفض' : 'Reject'}</button>
+                      </div>
+                    )}
+                  </article>
+                ))}
+              </div>
+              <p className="text-[11px] text-amber-300/80">
+                {lang === 'ar'
+                  ? 'تنبيه: اعتماد المسودة لا ينشئ فيلمًا أو مسلسلًا في كتالوج المشاهدة، ولا يعتمد عقد الحقوق، ولا يربط رابط فيديو.'
+                  : 'Important: approving a draft does not create a playable title, approve a rights contract, or attach a video source.'}
+              </p>
             </section>
             <section className="bg-[#101216] border border-white/[0.08] rounded-xl p-5 space-y-4">
               <div><h2 className="font-semibold">{lang === 'ar' ? 'تسجيل حقوق العرض' : 'Register distribution rights'}</h2><p className="text-xs text-[#9AA2B1] mt-1">{lang === 'ar' ? 'تبدأ الحقوق معلّقة ولا تصبح فعالة إلا بعد إضافة مرجع العقد ورابط الدليل.' : 'Rights start pending and require a contract reference and evidence URL before activation.'}</p></div>
