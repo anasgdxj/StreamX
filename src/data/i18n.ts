@@ -5,6 +5,7 @@ export interface TranslationDict {
   nav: {
     home: string;
     liveTv: string;
+    sports: string;
     movies: string;
     series: string;
     plans: string;
@@ -210,6 +211,7 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationDict> = {
     nav: {
       home: 'الرئيسية',
       liveTv: 'البث المباشر',
+      sports: 'المباريات',
       movies: 'الأفلام',
       series: 'المسلسلات',
       plans: 'الاشتراكات',
@@ -413,6 +415,7 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationDict> = {
     nav: {
       home: 'Home',
       liveTv: 'Live TV',
+      sports: 'Sports',
       movies: 'Movies',
       series: 'Series',
       plans: 'Subscriptions',
@@ -616,6 +619,7 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationDict> = {
     nav: {
       home: 'Ana Sayfa',
       liveTv: 'Canlı TV',
+      sports: 'Spor',
       movies: 'Filmler',
       series: 'Diziler',
       plans: 'Abonelikler',

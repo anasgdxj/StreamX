@@ -211,6 +211,16 @@ export function getDatabaseEngineLabel(): 'postgres_external' | 'postgres_embedd
     : 'postgres_embedded_pglite';
 }
 
+export async function closeDatabase(): Promise<void> {
+  const pool = pgPool;
+  const embedded = pgliteClient;
+  pgPool = null;
+  pgliteClient = null;
+  initPromise = null;
+  if (pool) await pool.end();
+  if (embedded) await embedded.close();
+}
+
 export async function resetTestDatabase(): Promise<void> {
   if (pgliteClient) {
     await pgliteClient.close();

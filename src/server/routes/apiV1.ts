@@ -6,10 +6,12 @@ import type { EpgProgram, ExoPlayerMediaContract, LanguageCode, Title } from '..
 import { canAuthorizeDevice, filterTitles, getSimilarTitles } from '../../utils/streamxLogic.ts';
 import { resolvePrincipalFromHeader } from '../middleware/authRbac.ts';
 import { getServerStreamFallback, signPlaybackSession, verifyPlaybackToken } from '../mediaRegistry.ts';
+import { buildPlaybackGatewayUrl, isAllowedGatewayUrl, isPlaybackGatewayConfigured, proxyPlaybackResource, signPlaybackResource, verifyPlaybackResource } from '../services/playbackGateway.ts';
 import { createAccountRouter } from './accountRoutes.ts';
 import { createAdminRouter } from './adminRoutes.ts';
 import { createAuthRouter, getActiveSubscriptionSummary } from './authRoutes.ts';
 import { createSubscriptionAndPaymentRouters } from './subscriptionRoutes.ts';
+import { createSupplyAdminRouter } from './supplyAdminRoutes.ts';
 
 const playbackAuthorizeSchema = z.object({
   targetType: z.enum(['channel', 'movie', 'episode']),
@@ -65,6 +67,28 @@ function buildChannelEpgSchedule(rows: EpgRow[], nowMs = Date.now()): EpgProgram
 
 const PREVIEW_UI_ORIGIN = 'https://streamx-ui-preview.onrender.com';
 
+function shouldEnforceContentRights(): boolean {
+  return process.env.NODE_ENV === 'production' || process.env.STREAMX_ENFORCE_CONTENT_RIGHTS === 'true';
+}
+
+function resolvePlaybackTerritory(headers: Record<string, unknown>): string | null {
+  if (process.env.STREAMX_TRUST_CF_IP_COUNTRY === 'true') {
+    const header = headers['cf-ipcountry'];
+    const country = typeof header === 'string' ? header.trim().toUpperCase() : '';
+    if (/^[A-Z]{2}$/.test(country) && country !== 'XX') return country;
+    return null;
+  }
+  const configured = process.env.STREAMX_DEFAULT_TERRITORY_CODE?.trim().toUpperCase() || '';
+  return /^[A-Z]{2}$/.test(configured) ? configured : null;
+}
+
+function toRightsPlatform(platform: string): 'web' | 'android' | 'android_tv' | 'ios' | null {
+  if (platform === 'desktop') return 'web';
+  if (platform === 'web' || platform === 'android' || platform === 'android_tv' || platform === 'ios') return platform;
+  return null;
+}
+
+
 export function isPreviewUnproxiedPlaybackEnabled(): boolean {
   if (process.env.STREAMX_ENABLE_PREVIEW_UNPROXIED_PLAYBACK !== 'true') return false;
   try {
@@ -103,9 +127,147 @@ export function createApiV1Router(): Router {
     }
   });
 
+  // Public match centre data only. Never exposes stream URLs or implies broadcast availability.
+  router.get('/sports/fixtures', async (req, res) => {
+    const datePattern = /^\d{4}-\d{2}-\d{2}$/;
+    const from = typeof req.query.from === 'string' ? req.query.from : '';
+    const to = typeof req.query.to === 'string' ? req.query.to : '';
+    const isRealDate = (value: string) => {
+      if (!value) return true;
+      const parsed = new Date(`${value}T00:00:00Z`);
+      return datePattern.test(value) && Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
+    };
+    if (!isRealDate(from) || !isRealDate(to)) {
+      res.status(400).json({ error: 'INVALID_SPORTS_DATE_FILTER' });
+      return;
+    }
+    if (from && to) {
+      const rangeDays = (Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86_400_000;
+      if (!Number.isFinite(rangeDays) || rangeDays < 0 || rangeDays > 31) {
+        res.status(400).json({ error: 'SPORTS_DATE_RANGE_MUST_BE_WITHIN_31_DAYS' });
+        return;
+      }
+    }
+    try {
+      const result = await dbQuery(
+        `SELECT f.id,f.starts_at,f.status,f.home_score,f.away_score,f.elapsed_minute,
+                c.name AS competition_name,c.country_name AS competition_country,c.logo_url AS competition_logo,
+                f.round_label,ht.name AS home_team,ht.logo_url AS home_logo,
+                at.name AS away_team,at.logo_url AS away_logo
+         FROM sports_fixtures f
+         LEFT JOIN sports_competitions c ON c.id=f.competition_id
+         JOIN sports_teams ht ON ht.id=f.home_team_id
+         JOIN sports_teams at ON at.id=f.away_team_id
+         WHERE f.starts_at >= COALESCE($1::date::timestamptz, NOW() - INTERVAL '7 days')
+           AND f.starts_at < COALESCE(($2::date + INTERVAL '1 day')::timestamptz, NOW() + INTERVAL '14 days')
+         ORDER BY CASE WHEN f.status IN ('live','halftime') THEN 0 WHEN f.status='scheduled' THEN 1 ELSE 2 END,
+                  f.starts_at ASC
+         LIMIT 150`,
+        [from || null,to || null],
+      );
+      res.setHeader('Cache-Control', 'public, max-age=20, stale-while-revalidate=40');
+      res.json({ fixtures: result.rows, videoBroadcastRightsGranted: false, videoStreamsIncluded: false });
+    } catch (error) {
+      console.error('Public sports fixtures failed:', error);
+      res.status(503).json({ error: 'SPORTS_FIXTURES_UNAVAILABLE' });
+    }
+  });
+
+  router.get('/sports/fixtures/:fixtureId', async (req, res) => {
+    const fixtureId = typeof req.params.fixtureId === 'string' ? req.params.fixtureId : '';
+    if (!/^[a-zA-Z0-9_-]{2,100}$/.test(fixtureId)) {
+      res.status(400).json({ error: 'INVALID_FIXTURE_ID' });
+      return;
+    }
+    try {
+      const fixtureResult = await dbQuery<Record<string, unknown>>(
+        `SELECT f.id,f.starts_at,f.status,f.home_score,f.away_score,f.elapsed_minute,
+                f.venue_name,f.round_label,f.timezone_name,
+                c.name AS competition_name,c.logo_url AS competition_logo,
+                ht.name AS home_team,ht.logo_url AS home_logo,
+                at.name AS away_team,at.logo_url AS away_logo
+         FROM sports_fixtures f
+         LEFT JOIN sports_competitions c ON c.id=f.competition_id
+         JOIN sports_teams ht ON ht.id=f.home_team_id
+         JOIN sports_teams at ON at.id=f.away_team_id
+         WHERE f.id=$1 LIMIT 1`, [fixtureId],
+      );
+      const fixture = fixtureResult.rows[0];
+      if (!fixture) {
+        res.status(404).json({ error: 'FIXTURE_NOT_FOUND' });
+        return;
+      }
+      const eventResult = await dbQuery<Record<string, unknown>>(
+        `SELECT e.id,e.event_type,e.elapsed_minute,e.player_name,e.detail,t.name AS team_name
+         FROM sports_fixture_events e LEFT JOIN sports_teams t ON t.id=e.team_id
+         WHERE e.fixture_id=$1 ORDER BY e.elapsed_minute ASC NULLS LAST,e.created_at ASC LIMIT 100`,
+        [fixtureId],
+      );
+      res.setHeader('Cache-Control', 'public, max-age=15, stale-while-revalidate=30');
+      res.json({ fixture: { ...fixture, events: eventResult.rows }, videoBroadcastRightsGranted: false, videoStreamsIncluded: false });
+    } catch (error) {
+      console.error('Public sports fixture details failed:', error);
+      res.status(503).json({ error: 'SPORTS_FIXTURE_DETAILS_UNAVAILABLE' });
+    }
+  });
+
   // Public catalog metadata ONLY (never exposes protected media_sources stream URLs)
   router.get('/catalog', async (req, res) => {
     try {
+      const enforceRights = shouldEnforceContentRights();
+      const territoryCode = enforceRights ? resolvePlaybackTerritory(req.headers as Record<string, unknown>) : null;
+      if (enforceRights && !territoryCode) {
+        res.status(503).json({ error: 'CONTENT_CATALOG_TERRITORY_NOT_CONFIGURED' });
+        return;
+      }
+      const rightsParams = enforceRights ? [territoryCode] : [];
+      const channelQuery = enforceRights
+        ? `SELECT c.id,c.slug,c.name_ar,c.name_en,c.name_tr,c.description_ar,c.description_en,c.description_tr,
+                  c.country_id,c.category_id,c.poster_url,c.logo_code,c.stream_status,c.stream_type,c.channel_number,
+                  c.is_free_preview,c.is_featured,c.license_holder,c.is_active
+           FROM channels c WHERE c.is_active=TRUE AND EXISTS (
+             SELECT 1 FROM content_rights cr WHERE cr.target_type='channel' AND cr.target_id=c.id
+               AND cr.territory_code=$1 AND cr.rights_status='active'
+               AND (cr.valid_from IS NULL OR cr.valid_from<=NOW())
+               AND (cr.valid_until IS NULL OR cr.valid_until>NOW())
+               AND CARDINALITY(cr.allowed_platforms)>0 AND cr.allows_live_streaming=TRUE
+           ) ORDER BY c.channel_number`
+        : 'SELECT id,slug,name_ar,name_en,name_tr,description_ar,description_en,description_tr,country_id,category_id,poster_url,logo_code,stream_status,stream_type,channel_number,is_free_preview,is_featured,license_holder,is_active FROM channels WHERE is_active=TRUE ORDER BY channel_number';
+      const movieQuery = enforceRights
+        ? `SELECT m.id,m.slug,m.title_ar,m.title_en,m.title_tr,m.synopsis_ar,m.synopsis_en,m.synopsis_tr,m.poster_url,m.backdrop_url,
+                  m.release_year,m.duration_minutes,m.age_rating,m.original_lang,m.rating_score,m.country_id,m.cast_json,m.stream_type,
+                  m.is_featured,m.is_free_preview,m.license_holder,m.is_active,m.created_at
+           FROM movies m WHERE m.is_active=TRUE AND EXISTS (
+             SELECT 1 FROM content_rights cr WHERE cr.target_type='movie' AND cr.target_id=m.id
+               AND cr.territory_code=$1 AND cr.rights_status='active'
+               AND (cr.valid_from IS NULL OR cr.valid_from<=NOW()) AND (cr.valid_until IS NULL OR cr.valid_until>NOW())
+               AND CARDINALITY(cr.allowed_platforms)>0 AND cr.allows_subscription_streaming=TRUE
+           ) ORDER BY m.is_featured DESC,m.release_year DESC`
+        : 'SELECT id,slug,title_ar,title_en,title_tr,synopsis_ar,synopsis_en,synopsis_tr,poster_url,backdrop_url,release_year,duration_minutes,age_rating,original_lang,rating_score,country_id,cast_json,stream_type,is_featured,is_free_preview,license_holder,is_active,created_at FROM movies WHERE is_active=TRUE ORDER BY is_featured DESC,release_year DESC';
+      const seriesQuery = enforceRights
+        ? `SELECT s.id,s.slug,s.title_ar,s.title_en,s.title_tr,s.synopsis_ar,s.synopsis_en,s.synopsis_tr,s.poster_url,s.backdrop_url,
+                  s.release_year,s.episode_duration_minutes,s.age_rating,s.original_lang,s.rating_score,s.country_id,s.cast_json,s.stream_type,
+                  s.is_featured,s.is_free_preview,s.season_count,s.license_holder,s.is_active,s.created_at
+           FROM series s WHERE s.is_active=TRUE AND (
+             EXISTS (SELECT 1 FROM content_rights cr WHERE cr.target_type='series' AND cr.target_id=s.id
+               AND cr.territory_code=$1 AND cr.rights_status='active' AND (cr.valid_from IS NULL OR cr.valid_from<=NOW())
+               AND (cr.valid_until IS NULL OR cr.valid_until>NOW()) AND CARDINALITY(cr.allowed_platforms)>0
+               AND cr.allows_subscription_streaming=TRUE)
+             OR EXISTS (SELECT 1 FROM episodes e JOIN content_rights cr ON cr.target_type='episode' AND cr.target_id=e.id
+               WHERE e.series_id=s.id AND e.is_active=TRUE AND cr.territory_code=$1 AND cr.rights_status='active'
+                 AND (cr.valid_from IS NULL OR cr.valid_from<=NOW()) AND (cr.valid_until IS NULL OR cr.valid_until>NOW())
+                 AND CARDINALITY(cr.allowed_platforms)>0 AND cr.allows_subscription_streaming=TRUE)
+           ) ORDER BY s.is_featured DESC,s.release_year DESC`
+        : 'SELECT id,slug,title_ar,title_en,title_tr,synopsis_ar,synopsis_en,synopsis_tr,poster_url,backdrop_url,release_year,episode_duration_minutes,age_rating,original_lang,rating_score,country_id,cast_json,stream_type,is_featured,is_free_preview,season_count,license_holder,is_active,created_at FROM series WHERE is_active=TRUE ORDER BY is_featured DESC,release_year DESC';
+      const epgQuery = enforceRights
+        ? `SELECT ep.id,ep.channel_id,ep.slot_index,ep.duration_minutes,ep.title_ar,ep.title_en,ep.title_tr,
+                  ep.description_ar,ep.description_en,ep.description_tr,ep.category_label,ep.is_demo_schedule
+           FROM epg_programs ep WHERE EXISTS (SELECT 1 FROM content_rights cr WHERE cr.target_type='channel'
+             AND cr.target_id=ep.channel_id AND cr.territory_code=$1 AND cr.rights_status='active'
+             AND (cr.valid_from IS NULL OR cr.valid_from<=NOW()) AND (cr.valid_until IS NULL OR cr.valid_until>NOW())
+             AND CARDINALITY(cr.allowed_platforms)>0 AND cr.allows_live_streaming=TRUE)
+           ORDER BY ep.channel_id,ep.slot_index`
+        : 'SELECT id,channel_id,slot_index,duration_minutes,title_ar,title_en,title_tr,description_ar,description_en,description_tr,category_label,is_demo_schedule FROM epg_programs ORDER BY channel_id,slot_index';
       const [
         countriesRes,
         categoriesRes,
@@ -178,7 +340,7 @@ export function createApiV1Router(): Router {
           is_featured: boolean;
           license_holder: string;
           is_active: boolean;
-        }>('SELECT id, slug, name_ar, name_en, name_tr, description_ar, description_en, description_tr, country_id, category_id, poster_url, logo_code, stream_status, stream_type, channel_number, is_free_preview, is_featured, license_holder, is_active FROM channels WHERE is_active = TRUE ORDER BY channel_number'),
+        }>(channelQuery, rightsParams),
         dbQuery<{
           id: string;
           slug: string;
@@ -203,7 +365,7 @@ export function createApiV1Router(): Router {
           license_holder: string;
           is_active: boolean;
           created_at: string;
-        }>('SELECT id, slug, title_ar, title_en, title_tr, synopsis_ar, synopsis_en, synopsis_tr, poster_url, backdrop_url, release_year, duration_minutes, age_rating, original_lang, rating_score, country_id, cast_json, stream_type, is_featured, is_free_preview, license_holder, is_active, created_at FROM movies WHERE is_active = TRUE ORDER BY is_featured DESC, release_year DESC'),
+        }>(movieQuery, rightsParams),
         dbQuery<{
           id: string;
           slug: string;
@@ -229,12 +391,10 @@ export function createApiV1Router(): Router {
           license_holder: string;
           is_active: boolean;
           created_at: string;
-        }>('SELECT id, slug, title_ar, title_en, title_tr, synopsis_ar, synopsis_en, synopsis_tr, poster_url, backdrop_url, release_year, episode_duration_minutes, age_rating, original_lang, rating_score, country_id, cast_json, stream_type, is_featured, is_free_preview, season_count, license_holder, is_active, created_at FROM series WHERE is_active = TRUE ORDER BY is_featured DESC, release_year DESC'),
+        }>(seriesQuery, rightsParams),
         dbQuery<{ movie_id: string; genre_id: string }>('SELECT movie_id, genre_id FROM movie_genres'),
         dbQuery<{ series_id: string; genre_id: string }>('SELECT series_id, genre_id FROM series_genres'),
-        dbQuery<EpgRow>(
-          'SELECT id, channel_id, slot_index, duration_minutes, title_ar, title_en, title_tr, description_ar, description_en, description_tr, category_label, is_demo_schedule FROM epg_programs ORDER BY channel_id, slot_index',
-        ),
+        dbQuery<EpgRow>(epgQuery, rightsParams),
         dbQuery<{ item_id: string; watch_count: number }>(
           'SELECT item_id, COUNT(*)::int AS watch_count FROM watch_history GROUP BY item_id',
         ),
@@ -430,10 +590,25 @@ export function createApiV1Router(): Router {
   });
 
   // Live TV EPG program schedule per channel (never exposes streamUrl)
-  router.get('/channels/epg', async (_req, res) => {
+  router.get('/channels/epg', async (req, res) => {
     try {
+      const enforceRights = shouldEnforceContentRights();
+      const territoryCode = enforceRights ? resolvePlaybackTerritory(req.headers as Record<string, unknown>) : null;
+      if (enforceRights && !territoryCode) {
+        res.status(503).json({ error: 'CONTENT_CATALOG_TERRITORY_NOT_CONFIGURED' });
+        return;
+      }
       const epgRes = await dbQuery<EpgRow>(
-        'SELECT id, channel_id, slot_index, duration_minutes, title_ar, title_en, title_tr, description_ar, description_en, description_tr, category_label, is_demo_schedule FROM epg_programs ORDER BY channel_id, slot_index',
+        enforceRights
+          ? `SELECT ep.id,ep.channel_id,ep.slot_index,ep.duration_minutes,ep.title_ar,ep.title_en,ep.title_tr,
+                    ep.description_ar,ep.description_en,ep.description_tr,ep.category_label,ep.is_demo_schedule
+             FROM epg_programs ep WHERE EXISTS (SELECT 1 FROM content_rights cr
+               WHERE cr.target_type='channel' AND cr.target_id=ep.channel_id AND cr.territory_code=$1
+                 AND cr.rights_status='active' AND (cr.valid_from IS NULL OR cr.valid_from<=NOW())
+                 AND (cr.valid_until IS NULL OR cr.valid_until>NOW()) AND CARDINALITY(cr.allowed_platforms)>0
+                 AND cr.allows_live_streaming=TRUE) ORDER BY ep.channel_id,ep.slot_index`
+          : 'SELECT id,channel_id,slot_index,duration_minutes,title_ar,title_en,title_tr,description_ar,description_en,description_tr,category_label,is_demo_schedule FROM epg_programs ORDER BY channel_id,slot_index',
+        enforceRights ? [territoryCode] : [],
       );
       const grouped = new Map<string, EpgRow[]>();
       for (const row of epgRes.rows) {
@@ -460,6 +635,22 @@ export function createApiV1Router(): Router {
       return;
     }
     try {
+      const enforceRights = shouldEnforceContentRights();
+      const territoryCode = enforceRights ? resolvePlaybackTerritory(req.headers as Record<string, unknown>) : null;
+      if (enforceRights && !territoryCode) {
+        res.status(503).json({ error: 'CONTENT_CATALOG_TERRITORY_NOT_CONFIGURED' });
+        return;
+      }
+      const detailRightsParams = enforceRights ? [territoryCode] : [];
+      const movieDetailQuery = enforceRights
+        ? `SELECT m.id,m.slug,m.title_ar,m.title_en,m.title_tr,m.synopsis_ar,m.synopsis_en,m.synopsis_tr,m.poster_url,m.backdrop_url,m.release_year,m.duration_minutes,m.age_rating,m.original_lang,m.rating_score,m.country_id,m.cast_json,m.stream_type,m.is_featured,m.is_free_preview,m.license_holder,m.is_active FROM movies m WHERE m.is_active=TRUE AND EXISTS (SELECT 1 FROM content_rights cr WHERE cr.target_type='movie' AND cr.target_id=m.id AND cr.territory_code=$1 AND cr.rights_status='active' AND (cr.valid_from IS NULL OR cr.valid_from<=NOW()) AND (cr.valid_until IS NULL OR cr.valid_until>NOW()) AND CARDINALITY(cr.allowed_platforms)>0 AND cr.allows_subscription_streaming=TRUE)`
+        : 'SELECT id,slug,title_ar,title_en,title_tr,synopsis_ar,synopsis_en,synopsis_tr,poster_url,backdrop_url,release_year,duration_minutes,age_rating,original_lang,rating_score,country_id,cast_json,stream_type,is_featured,is_free_preview,license_holder,is_active FROM movies WHERE is_active=TRUE';
+      const seriesDetailQuery = enforceRights
+        ? `SELECT s.id,s.slug,s.title_ar,s.title_en,s.title_tr,s.synopsis_ar,s.synopsis_en,s.synopsis_tr,s.poster_url,s.backdrop_url,s.release_year,s.episode_duration_minutes,s.age_rating,s.original_lang,s.rating_score,s.country_id,s.cast_json,s.stream_type,s.is_featured,s.is_free_preview,s.season_count,s.license_holder,s.is_active FROM series s WHERE s.is_active=TRUE AND (EXISTS (SELECT 1 FROM content_rights cr WHERE cr.target_type='series' AND cr.target_id=s.id AND cr.territory_code=$1 AND cr.rights_status='active' AND (cr.valid_from IS NULL OR cr.valid_from<=NOW()) AND (cr.valid_until IS NULL OR cr.valid_until>NOW()) AND CARDINALITY(cr.allowed_platforms)>0 AND cr.allows_subscription_streaming=TRUE) OR EXISTS (SELECT 1 FROM episodes e JOIN content_rights cr ON cr.target_type='episode' AND cr.target_id=e.id WHERE e.series_id=s.id AND e.is_active=TRUE AND cr.territory_code=$1 AND cr.rights_status='active' AND (cr.valid_from IS NULL OR cr.valid_from<=NOW()) AND (cr.valid_until IS NULL OR cr.valid_until>NOW()) AND CARDINALITY(cr.allowed_platforms)>0 AND cr.allows_subscription_streaming=TRUE))`
+        : 'SELECT id,slug,title_ar,title_en,title_tr,synopsis_ar,synopsis_en,synopsis_tr,poster_url,backdrop_url,release_year,episode_duration_minutes,age_rating,original_lang,rating_score,country_id,cast_json,stream_type,is_featured,is_free_preview,season_count,license_holder,is_active FROM series WHERE is_active=TRUE';
+      const episodeDetailQuery = enforceRights
+        ? `SELECT e.id,e.series_id,e.season_number,e.episode_number,e.title_ar,e.title_en,e.title_tr,e.synopsis_ar,e.synopsis_en,e.synopsis_tr,e.duration_minutes,e.thumbnail_url,e.stream_type,e.is_free_preview FROM episodes e WHERE e.series_id=$1 AND e.is_active=TRUE AND (EXISTS (SELECT 1 FROM content_rights cr WHERE cr.target_type='episode' AND cr.target_id=e.id AND cr.territory_code=$2 AND cr.rights_status='active' AND (cr.valid_from IS NULL OR cr.valid_from<=NOW()) AND (cr.valid_until IS NULL OR cr.valid_until>NOW()) AND CARDINALITY(cr.allowed_platforms)>0 AND cr.allows_subscription_streaming=TRUE) OR EXISTS (SELECT 1 FROM content_rights cr WHERE cr.target_type='series' AND cr.target_id=e.series_id AND cr.territory_code=$2 AND cr.rights_status='active' AND (cr.valid_from IS NULL OR cr.valid_from<=NOW()) AND (cr.valid_until IS NULL OR cr.valid_until>NOW()) AND CARDINALITY(cr.allowed_platforms)>0 AND cr.allows_subscription_streaming=TRUE)) ORDER BY e.season_number,e.episode_number`
+        : `SELECT id,series_id,season_number,episode_number,title_ar,title_en,title_tr,synopsis_ar,synopsis_en,synopsis_tr,duration_minutes,thumbnail_url,stream_type,is_free_preview FROM episodes WHERE series_id=$1 AND is_active=TRUE ORDER BY season_number,episode_number`;
       const [moviesRes, seriesRes, movieGenresRes, seriesGenresRes, seasonsRes, episodesRes, watchCountsRes] =
         await Promise.all([
           dbQuery<{
@@ -485,7 +676,7 @@ export function createApiV1Router(): Router {
             is_free_preview: boolean;
             license_holder: string;
             is_active: boolean;
-          }>('SELECT id, slug, title_ar, title_en, title_tr, synopsis_ar, synopsis_en, synopsis_tr, poster_url, backdrop_url, release_year, duration_minutes, age_rating, original_lang, rating_score, country_id, cast_json, stream_type, is_featured, is_free_preview, license_holder, is_active FROM movies WHERE is_active = TRUE'),
+          }>(movieDetailQuery, detailRightsParams),
           dbQuery<{
             id: string;
             slug: string;
@@ -510,7 +701,7 @@ export function createApiV1Router(): Router {
             season_count: number;
             license_holder: string;
             is_active: boolean;
-          }>('SELECT id, slug, title_ar, title_en, title_tr, synopsis_ar, synopsis_en, synopsis_tr, poster_url, backdrop_url, release_year, episode_duration_minutes, age_rating, original_lang, rating_score, country_id, cast_json, stream_type, is_featured, is_free_preview, season_count, license_holder, is_active FROM series WHERE is_active = TRUE'),
+          }>(seriesDetailQuery, detailRightsParams),
           dbQuery<{ movie_id: string; genre_id: string }>('SELECT movie_id, genre_id FROM movie_genres'),
           dbQuery<{ series_id: string; genre_id: string }>('SELECT series_id, genre_id FROM series_genres'),
           dbQuery<{
@@ -537,14 +728,7 @@ export function createApiV1Router(): Router {
             thumbnail_url: string;
             stream_type: 'hls' | 'dash';
             is_free_preview: boolean;
-          }>(
-            `SELECT id, series_id, season_number, episode_number, title_ar, title_en, title_tr,
-                    synopsis_ar, synopsis_en, synopsis_tr, duration_minutes, thumbnail_url, stream_type, is_free_preview
-             FROM episodes
-             WHERE series_id = $1 AND is_active = TRUE
-             ORDER BY season_number ASC, episode_number ASC`,
-            [titleId],
-          ),
+          }>(episodeDetailQuery, enforceRights ? [titleId,territoryCode] : [titleId]),
           dbQuery<{ item_id: string; watch_count: number }>(
             'SELECT item_id, COUNT(*)::int AS watch_count FROM watch_history GROUP BY item_id',
           ),
@@ -676,6 +860,15 @@ export function createApiV1Router(): Router {
       return;
     }
     try {
+      const enforceRights = shouldEnforceContentRights();
+      const territoryCode = enforceRights ? resolvePlaybackTerritory(req.headers as Record<string, unknown>) : null;
+      if (enforceRights && !territoryCode) {
+        res.status(503).json({ error: 'CONTENT_CATALOG_TERRITORY_NOT_CONFIGURED' });
+        return;
+      }
+      const episodesQuery = enforceRights
+        ? `SELECT e.id,e.series_id,e.season_number,e.episode_number,e.title_ar,e.title_en,e.title_tr,e.synopsis_ar,e.synopsis_en,e.synopsis_tr,e.duration_minutes,e.thumbnail_url,e.stream_type,e.is_free_preview FROM episodes e WHERE e.series_id=$1 AND e.is_active=TRUE AND (EXISTS (SELECT 1 FROM content_rights cr WHERE cr.target_type='episode' AND cr.target_id=e.id AND cr.territory_code=$2 AND cr.rights_status='active' AND (cr.valid_from IS NULL OR cr.valid_from<=NOW()) AND (cr.valid_until IS NULL OR cr.valid_until>NOW()) AND CARDINALITY(cr.allowed_platforms)>0 AND cr.allows_subscription_streaming=TRUE) OR EXISTS (SELECT 1 FROM content_rights cr WHERE cr.target_type='series' AND cr.target_id=e.series_id AND cr.territory_code=$2 AND cr.rights_status='active' AND (cr.valid_from IS NULL OR cr.valid_from<=NOW()) AND (cr.valid_until IS NULL OR cr.valid_until>NOW()) AND CARDINALITY(cr.allowed_platforms)>0 AND cr.allows_subscription_streaming=TRUE)) ORDER BY e.season_number,e.episode_number`
+        : `SELECT id,series_id,season_number,episode_number,title_ar,title_en,title_tr,synopsis_ar,synopsis_en,synopsis_tr,duration_minutes,thumbnail_url,stream_type,is_free_preview FROM episodes WHERE series_id=$1 AND is_active=TRUE ORDER BY season_number,episode_number`;
       const epRes = await dbQuery<{
         id: string;
         series_id: string;
@@ -691,14 +884,7 @@ export function createApiV1Router(): Router {
         thumbnail_url: string;
         stream_type: 'hls' | 'dash';
         is_free_preview: boolean;
-      }>(
-        `SELECT id, series_id, season_number, episode_number, title_ar, title_en, title_tr,
-                synopsis_ar, synopsis_en, synopsis_tr, duration_minutes, thumbnail_url, stream_type, is_free_preview
-         FROM episodes
-         WHERE series_id = $1 AND is_active = TRUE
-         ORDER BY season_number ASC, episode_number ASC`,
-        [titleId],
-      );
+      }>(episodesQuery, enforceRights ? [titleId,territoryCode] : [titleId]);
 
       res.json({
         episodes: epRes.rows.map((e) => ({
@@ -737,16 +923,55 @@ export function createApiV1Router(): Router {
 
     const { targetType, targetId, deviceId } = parsed.data;
 
-    // The current player contract sends the upstream media URL to clients.
-    // A signed playback token alone does not protect HLS/DASH manifests or
-    // segments at the upstream host. Fail closed in production until a
-    // server-side/edge playback gateway is implemented and configured.
-    if (process.env.NODE_ENV === 'production' && !isPreviewUnproxiedPlaybackEnabled()) {
-      res.status(503).json({ error: 'SECURE_PLAYBACK_DELIVERY_NOT_CONFIGURED' });
+    const gatewayConfigured = isPlaybackGatewayConfigured();
+    const previewUnproxied = isPreviewUnproxiedPlaybackEnabled() && req.headers.origin === PREVIEW_UI_ORIGIN;
+    if (process.env.NODE_ENV === 'production' && !gatewayConfigured && !previewUnproxied) {
+      res.status(503).json({ error: 'SECURE_PLAYBACK_GATEWAY_NOT_CONFIGURED' });
       return;
     }
 
     try {
+      const principal = await resolvePrincipalFromHeader(req.headers.authorization);
+      let playbackPlatform: 'web' | 'android' | 'android_tv' | 'ios' | null = null;
+      if (shouldEnforceContentRights()) {
+        if (!principal) {
+          res.status(401).json({ error: 'AUTH_REQUIRED_FOR_CONTENT_RIGHTS_CHECK' });
+          return;
+        }
+        const territoryCode = resolvePlaybackTerritory(req.headers as Record<string, unknown>);
+        if (!territoryCode) {
+          res.status(503).json({ error: 'PLAYBACK_TERRITORY_NOT_CONFIGURED' });
+          return;
+        }
+        const deviceResult = await dbQuery<{ platform: string }>(
+          'SELECT platform FROM user_devices WHERE user_id=$1 AND device_id=$2 LIMIT 1',
+          [principal.userId,deviceId],
+        );
+        playbackPlatform = deviceResult.rows[0] ? toRightsPlatform(deviceResult.rows[0].platform) : null;
+        if (!playbackPlatform) {
+          res.status(403).json({ error: 'DEVICE_NOT_REGISTERED_FOR_CONTENT_RIGHTS' });
+          return;
+        }
+        const requiredRight = targetType === 'channel' ? 'allows_live_streaming' : 'allows_subscription_streaming';
+        const rightsResult = await dbQuery<{ allowed: boolean }>(
+          `SELECT EXISTS (
+             SELECT 1 FROM content_rights
+             WHERE ((target_type=$1 AND target_id=$2) OR ($1='episode' AND target_type='series'
+               AND target_id=(SELECT series_id FROM episodes WHERE id=$2 LIMIT 1)))
+               AND territory_code=$3 AND rights_status='active'
+               AND (valid_from IS NULL OR valid_from <= NOW())
+               AND (valid_until IS NULL OR valid_until > NOW())
+               AND $4 = ANY(allowed_platforms)
+               AND CASE WHEN $5='allows_live_streaming' THEN allows_live_streaming ELSE allows_subscription_streaming END = TRUE
+           ) AS allowed`,
+          [targetType,targetId,territoryCode,playbackPlatform,requiredRight],
+        );
+        if (!rightsResult.rows[0]?.allowed) {
+          res.status(403).json({ error: 'CONTENT_RIGHTS_NOT_ACTIVE_FOR_TERRITORY_OR_PLATFORM' });
+          return;
+        }
+      }
+
       const sourceRes = await dbQuery<{
         stream_type: 'hls' | 'dash';
         stream_url: string;
@@ -769,8 +994,6 @@ export function createApiV1Router(): Router {
         res.status(404).json({ error: 'MEDIA_SOURCE_NOT_FOUND' });
         return;
       }
-
-      const principal = await resolvePrincipalFromHeader(req.headers.authorization);
 
       if (!isFreePreview) {
         if (!principal) {
@@ -828,6 +1051,11 @@ export function createApiV1Router(): Router {
         }
       }
 
+      if (gatewayConfigured && !isAllowedGatewayUrl(resolvedUrl)) {
+        res.status(503).json({ error: 'MEDIA_SOURCE_HOST_NOT_ALLOWED' });
+        return;
+      }
+
       const expiresAt = Date.now() + 2 * 60 * 60 * 1000;
       const sessionId = crypto.randomUUID();
       const sessionUid = principal?.userId ?? 'preview_guest';
@@ -841,18 +1069,25 @@ export function createApiV1Router(): Router {
         sessionId,
       });
 
+      const playbackStreamUrl = gatewayConfigured
+        ? buildPlaybackGatewayUrl('/api/v1/playback/resource/' + signPlaybackResource({
+            mode: 'resource',
+            sessionId,
+            upstreamUrl: resolvedUrl,
+            expiresAt,
+          }))
+        : resolvedUrl;
+
       await dbQuery(
-        `INSERT INTO playback_sessions (
-           session_id, user_id, device_id, target_type, target_id,
-           is_free_preview, is_admin, expires_at
-         ) VALUES ($1, $2, $3, $4, $5, $6, $7, TO_TIMESTAMP($8 / 1000.0))`,
-        [sessionId, principal?.userId ?? null, deviceId, targetType, targetId, isFreePreview, isAdmin, expiresAt],
+        'INSERT INTO playback_sessions (session_id, user_id, auth_session_id, device_id, target_type, target_id, is_free_preview, is_admin, expires_at) ' +
+        'VALUES ($1, $2, $3, $4, $5, $6, $7, $8, TO_TIMESTAMP($9 / 1000.0))',
+        [sessionId, principal?.userId ?? null, principal?.sessionId ?? null, deviceId, targetType, targetId, isFreePreview, isAdmin, expiresAt],
       );
 
       const exoPlayerMedia: ExoPlayerMediaContract = {
         mediaId: targetId,
         mimeType: resolvedType === 'hls' ? 'application/x-mpegURL' : 'application/dash+xml',
-        uri: resolvedUrl,
+        uri: playbackStreamUrl,
         authHeader: `Bearer ${playbackToken}`,
         startPositionMs: Math.max(0, Math.round(resumePositionSeconds * 1000)),
         isLive: targetType === 'channel',
@@ -861,7 +1096,7 @@ export function createApiV1Router(): Router {
       res.json({
         authorized: true,
         streamType: resolvedType,
-        streamUrl: resolvedUrl,
+        streamUrl: playbackStreamUrl,
         playbackToken,
         sessionId,
         expiresAt,
@@ -873,6 +1108,205 @@ export function createApiV1Router(): Router {
       console.error('Playback authorize error:', err);
       res.status(500).json({ error: 'PLAYBACK_AUTHORIZATION_FAILED' });
     }
+  });
+
+  const verifyGatewaySession = async (
+    req: import('express').Request,
+    res: import('express').Response,
+    claims: NonNullable<ReturnType<typeof verifyPlaybackResource>>,
+  ): Promise<boolean> => {
+    res.setHeader('Cache-Control', 'private, no-store, max-age=0');
+    res.setHeader('Pragma', 'no-cache');
+    res.setHeader('Referrer-Policy', 'no-referrer');
+
+    const authHeader = typeof req.headers.authorization === 'string' ? req.headers.authorization : '';
+    const bearer = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    const playbackClaims = verifyPlaybackToken(bearer);
+    if (!playbackClaims || playbackClaims.sessionId !== claims.sessionId || claims.expiresAt > playbackClaims.expiresAt) {
+      res.status(401).end('INVALID_PLAYBACK_CREDENTIAL');
+      return false;
+    }
+
+    try {
+      const sessionResult = await dbQuery<{
+        user_id: string | null;
+        auth_session_id: string | null;
+        account_status: string | null;
+        email_verified: boolean | null;
+        auth_session_expires_at: string | null;
+        auth_session_revoked_at: string | null;
+        device_id: string;
+        target_type: 'channel' | 'movie' | 'episode';
+        target_id: string;
+        is_free_preview: boolean;
+        is_admin: boolean;
+        expires_at: string;
+        revoked_at: string | null;
+      }>(
+        'SELECT ps.user_id, ps.auth_session_id, u.status AS account_status, u.email_verified, ' +
+        'us.expires_at AS auth_session_expires_at, us.revoked_at AS auth_session_revoked_at, ' +
+        'ps.device_id, ps.target_type, ps.target_id, ps.is_free_preview, ps.is_admin, ps.expires_at, ps.revoked_at ' +
+        'FROM playback_sessions ps LEFT JOIN users u ON u.id=ps.user_id ' +
+        'LEFT JOIN user_sessions us ON us.id=ps.auth_session_id AND us.user_id=ps.user_id ' +
+        'WHERE ps.session_id=$1 LIMIT 1',
+        [claims.sessionId],
+      );
+      const session = sessionResult.rows[0];
+      if (
+        !session ||
+        session.revoked_at ||
+        Date.parse(session.expires_at) <= Date.now() ||
+        session.device_id !== playbackClaims.deviceId ||
+        session.target_type !== playbackClaims.targetType ||
+        session.target_id !== playbackClaims.targetId ||
+        (session.user_id ?? 'preview_guest') !== playbackClaims.uid ||
+        (!session.user_id && !session.is_free_preview)
+      ) {
+        res.status(401).end('PLAYBACK_SESSION_REVOKED_OR_EXPIRED');
+        return false;
+      }
+
+      if (session.user_id && (session.account_status !== 'active' || session.email_verified !== true)) {
+        await dbQuery(
+          'UPDATE playback_sessions SET revoked_at=NOW() WHERE session_id=$1 AND revoked_at IS NULL',
+          [claims.sessionId],
+        );
+        res.status(403).end('ACCOUNT_NOT_ACTIVE');
+        return false;
+      }
+      if (
+        session.auth_session_id &&
+        (!session.auth_session_expires_at ||
+          session.auth_session_revoked_at ||
+          Date.parse(session.auth_session_expires_at) <= Date.now())
+      ) {
+        await dbQuery(
+          'UPDATE playback_sessions SET revoked_at=NOW() WHERE session_id=$1 AND revoked_at IS NULL',
+          [claims.sessionId],
+        );
+        res.status(401).end('AUTH_SESSION_REVOKED_OR_EXPIRED');
+        return false;
+      }
+
+      if (session.user_id && !session.is_free_preview && !session.is_admin) {
+        const summary = await getActiveSubscriptionSummary(session.user_id);
+        if (summary.subscriptionStatus !== 'active') {
+          await dbQuery(
+            'UPDATE playback_sessions SET revoked_at=NOW() WHERE session_id=$1 AND revoked_at IS NULL',
+            [claims.sessionId],
+          );
+          res.status(403).end('SUBSCRIPTION_REQUIRED');
+          return false;
+        }
+      }
+
+      if (session.user_id) {
+        const deviceResult = await dbQuery<{ platform: string }>(
+          'SELECT platform FROM user_devices WHERE user_id=$1 AND device_id=$2 LIMIT 1',
+          [session.user_id, session.device_id],
+        );
+        if (shouldEnforceContentRights() && !deviceResult.rows[0]) {
+          res.status(403).end('DEVICE_NOT_REGISTERED_FOR_CONTENT_RIGHTS');
+          return false;
+        }
+        if (shouldEnforceContentRights()) {
+          const territoryCode = resolvePlaybackTerritory(req.headers as Record<string, unknown>);
+          const platform = deviceResult.rows[0] ? toRightsPlatform(deviceResult.rows[0].platform) : null;
+          if (!territoryCode || !platform) {
+            res.status(503).end('PLAYBACK_TERRITORY_OR_PLATFORM_NOT_CONFIGURED');
+            return false;
+          }
+          const requiredRight = session.target_type === 'channel' ? 'allows_live_streaming' : 'allows_subscription_streaming';
+          const rightsResult = await dbQuery<{ allowed: boolean }>(
+            'SELECT EXISTS (SELECT 1 FROM content_rights ' +
+            "WHERE ((target_type=$1 AND target_id=$2) OR ($1='episode' AND target_type='series' " +
+            'AND target_id=(SELECT series_id FROM episodes WHERE id=$2 LIMIT 1))) ' +
+            "AND territory_code=$3 AND rights_status='active' " +
+            'AND (valid_from IS NULL OR valid_from <= NOW()) ' +
+            'AND (valid_until IS NULL OR valid_until > NOW()) ' +
+            'AND $4 = ANY(allowed_platforms) ' +
+            "AND CASE WHEN $5='allows_live_streaming' THEN allows_live_streaming ELSE allows_subscription_streaming END = TRUE) AS allowed",
+            [session.target_type, session.target_id, territoryCode, platform, requiredRight],
+          );
+          if (!rightsResult.rows[0]?.allowed) {
+            res.status(403).end('CONTENT_RIGHTS_NOT_ACTIVE_FOR_TERRITORY_OR_PLATFORM');
+            return false;
+          }
+        }
+      } else if (shouldEnforceContentRights()) {
+        res.status(401).end('AUTH_REQUIRED_FOR_CONTENT_RIGHTS_CHECK');
+        return false;
+      }
+
+      await dbQuery(
+        'UPDATE playback_sessions SET last_verified_at=NOW() WHERE session_id=$1 AND revoked_at IS NULL',
+        [claims.sessionId],
+      );
+      return true;
+    } catch {
+      res.status(503).end('PLAYBACK_SESSION_CHECK_UNAVAILABLE');
+      return false;
+    }
+  };
+
+  const handlePlaybackResource = async (
+    req: import('express').Request,
+    res: import('express').Response,
+    expectedMode: 'resource' | 'base',
+    suffix?: string,
+  ) => {
+    const token = typeof req.params.resourceToken === 'string' ? req.params.resourceToken : '';
+    const claims = verifyPlaybackResource(token);
+    if (!claims || claims.mode !== expectedMode) {
+      res.status(401).end('INVALID_OR_EXPIRED_MEDIA_RESOURCE');
+      return;
+    }
+    if (!await verifyGatewaySession(req, res, claims)) return;
+
+    let rawQuery = '';
+    const queryIndex = req.originalUrl.indexOf('?');
+    if (queryIndex >= 0) rawQuery = req.originalUrl.slice(queryIndex);
+    if (rawQuery.length > 2048) {
+      res.status(400).end('INVALID_MEDIA_RESOURCE_QUERY');
+      return;
+    }
+
+    const apiOrigin = process.env.STREAMX_PUBLIC_API_URL?.trim()
+      ? new URL(process.env.STREAMX_PUBLIC_API_URL.trim()).origin
+      : req.protocol + '://' + req.get('host');
+    await proxyPlaybackResource({
+      upstreamUrl: claims.upstreamUrl,
+      sessionId: claims.sessionId,
+      expiresAt: claims.expiresAt,
+      apiOrigin,
+      requestMethod: req.method === 'HEAD' ? 'HEAD' : 'GET',
+      range: typeof req.headers.range === 'string' ? req.headers.range : undefined,
+      response: res,
+      baseSuffix: expectedMode === 'base' ? (suffix || '') : undefined,
+      rawQuery,
+    });
+  };
+
+  const runPlaybackResourceRoute = (
+    req: import('express').Request,
+    res: import('express').Response,
+    mode: 'resource' | 'base',
+    suffix?: string,
+  ) => {
+    void handlePlaybackResource(req, res, mode, suffix).catch(() => {
+      if (res.headersSent) res.destroy();
+      else res.status(502).end('PLAYBACK_GATEWAY_FAILED');
+    });
+  };
+
+  router.get('/playback/resource/:resourceToken', (req, res) => {
+    runPlaybackResourceRoute(req, res, 'resource');
+  });
+  router.get('/playback/base/:resourceToken', (req, res) => {
+    runPlaybackResourceRoute(req, res, 'base');
+  });
+  router.get('/playback/base/:resourceToken/*', (req, res) => {
+    runPlaybackResourceRoute(req, res, 'base', (req.params as Record<string, string>)['0'] || '');
   });
 
   // Verifies HMAC-signed playbackToken for Web/Android/Edge clients
@@ -996,6 +1430,7 @@ export function createApiV1Router(): Router {
   router.use('/subscriptions', subRouter);
   router.use('/payments', paymentRouter);
   router.use('/admin', createAdminRouter());
+  router.use('/admin/supply', createSupplyAdminRouter());
 
   return router;
 }
